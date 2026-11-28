@@ -124,7 +124,7 @@ def _cell_result(cell: Cell) -> tuple[int | None, Status, bool] | None:
     toks = raw.split()
     if not toks or toks[0] in _NON_RESULT:
         return None
-    head = toks[0].upper()
+    head = re.sub(r"[*‡§#^~+]", "", toks[0]).upper()   # footnote marks: "1*" is 1st
     pole = any("P" in t for t in toks[1:] if t.isalpha() and t.isupper())
     retired_classified = "†" in toks
     # Superscripts can come out glued to the position: "1FL" = 1st, fastest lap, led.
