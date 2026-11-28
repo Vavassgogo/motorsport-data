@@ -33,6 +33,7 @@ Multi-class series report positions and grids within each class (`car_class`).
 ```
 index.json                                   series, capabilities, available seasons
 {series}/{season}/calendar.json              finished events and their sessions
+{series}/{season}/drivers.json               season stats per driver: results, on-track passes, lap-1 gains
 {series}/{season}/{event_id}/{session}.json  results, plus laps where the source has them
 ```
 

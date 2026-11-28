@@ -6,6 +6,7 @@
 Layout written under --out:
     index.json                                   series list + capabilities + seasons
     {series}/{season}/calendar.json              finished events and their sessions
+    {series}/{season}/drivers.json               season stats per driver (results, on-track passes)
     {series}/{season}/{event_id}/{session}.json  results (+ laps) for one session
 
 Existing session files are never refetched (finished sessions don't change), so a
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from .registry import all_adapters
 from .schema import to_json
+from .stats import season_stats
 
 
 def _write(path: Path, obj) -> None:
@@ -94,6 +96,10 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                     s["available"] = (out / sid / str(season) / ev.id / f"{s['id']}.json").exists()
                 cal.append(j)
             _write(out / sid / str(season) / "calendar.json", {"series": sid, "season": season, "events": cal})
+            try:
+                _write(out / sid / str(season) / "drivers.json", season_stats(out / sid / str(season)))
+            except Exception as e:  # noqa: BLE001 - stats are extra; never block the data
+                print(f"[{sid} {season}] driver stats failed: {e}", file=sys.stderr)
             done_seasons.add(season)
         index["series"][sid] = {**to_json(ad.info), "seasons": sorted(done_seasons)}
 
