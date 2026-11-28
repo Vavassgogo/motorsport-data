@@ -3,7 +3,7 @@ name = "msdata"
 version = "0.1.0"
 description = "Multi-series motorsport results and timing, normalised to one schema"
 requires-python = ">=3.10"
-dependencies = ["pdfplumber>=0.11"]
+dependencies = ["pdfplumber>=0.11", "pypdf>=4"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

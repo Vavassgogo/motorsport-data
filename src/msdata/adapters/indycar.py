@@ -51,37 +51,38 @@ def _clock(text: str | None) -> float | None:
 
 
 def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[tuple[int, list[float], float, bool]]]]:
-    """-> (track name, car -> [(lap, section times, lap time, pitted)])."""
-    import pdfplumber
-    track, cars = None, {}
-    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-        for page in pdf.pages:
-            text = page.extract_text() or ""
-            if track is None:
-                m = re.search(r"Track:\s*(.+?)\s+\d+\.\d+\s+mile", text)
-                track = m.group(1).strip() if m else None
-            m = re.search(r"Section Data for Car\s+(\w+)\s+-", text)
-            if not m:
-                continue
-            car = m.group(1)
-            rows = cars.setdefault(car, [])
-            lines = text.splitlines()
-            pending: list[float] | None = None
-            main = False
-            for line in lines:
-                toks = line.split()
-                if line.startswith("Lap T/S"):
-                    # the per-car pit-lane table ("PO to SF", "SF to PI") follows the lap table
-                    # (some reports print both column sets on one header: that is the lap table)
-                    main = not re.match(r"Lap T/S\s+PO to SF", line)
-                    continue
-                if not main:
-                    continue
-                if toks and toks[0] == "T":
-                    pending = [float(x) for x in toks[1:] if re.fullmatch(r"\d+\.\d+", x)]
-                elif pending is not None and len(toks) == 1 and toks[0].isdigit():
-                    rows.append((int(toks[0]), pending))
-                    pending = None
+    """-> (track name or None, car -> [(lap, section times, lap time, pitted)]).
+
+    pypdf rather than pdfplumber: a report runs to 300 pages and pypdf reads it
+    several times faster. It prints one value per line: lap, "T", the times, "S", speeds.
+    """
+    import pypdf
+    reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+    cars: dict[str, list[tuple[int, list[float]]]] = {}
+    for page in reader.pages:
+        text = page.extract_text() or ""
+        m = re.search(r"Section Data for Car\s+(\w+)\s+-", text)
+        if not m:
+            continue
+        lines = [x.strip() for x in text.splitlines()]
+        first_t = next((i for i, x in enumerate(lines) if x == "T"), None)
+        header = " ".join(lines[:first_t]) if first_t is not None else ""
+        # The per-car pit-lane table ("PO to SF", "Alt S/F") has no turn sections.
+        if "FS-PI" not in header and "Turn" not in header:
+            continue
+        rows = cars.setdefault(m.group(1), [])
+        i = 0
+        while i < len(lines) - 1:
+            if lines[i].isdigit() and lines[i + 1] == "T":
+                lap, j, vals = int(lines[i]), i + 2, []
+                while j < len(lines) and re.fullmatch(r"\d+\.\d+", lines[j]):
+                    vals.append(float(lines[j]))
+                    j += 1
+                if vals:
+                    rows.append((lap, vals))
+                i = j
+            else:
+                i += 1
     out = {}
     for car, rows in cars.items():
         if not rows:
@@ -105,7 +106,7 @@ def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[t
             elif vals:                    # pit in: sections up to pit entry, then the lap
                 laps.append((lap, [], vals[-1], True))
         out[car] = laps
-    return track, out
+    return None, out
 
 
 class IndyCarAdapter(Adapter):
@@ -204,9 +205,12 @@ class IndyCarAdapter(Adapter):
             try:
                 _, cars = parse_section_report(fetch(report))
                 grid = {r.number: r.grid or 0 for r in results}
+                done = {r.number: r.laps for r in results if r.laps}
                 for car, rows in cars.items():
                     clock = max(grid.get(car, 1) - 1, 0) * GRID_STAGGER_S
                     for lap, secs, lt, pit in rows:
+                        if car in done and lap > done[car]:
+                            break        # the slow-down lap after the flag
                         clock += lt
                         laps.append(Lap(number=car, lap=lap, time_s=lt, sectors=secs or None, pit=pit,
                                         elapsed_s=round(clock, 4)))
