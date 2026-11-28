@@ -72,7 +72,8 @@ def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[t
                 toks = line.split()
                 if line.startswith("Lap T/S"):
                     # the per-car pit-lane table ("PO to SF", "SF to PI") follows the lap table
-                    main = "PO to SF" not in line and "SF to PI" not in line
+                    # (some reports print both column sets on one header: that is the lap table)
+                    main = not re.match(r"Lap T/S\s+PO to SF", line)
                     continue
                 if not main:
                     continue
