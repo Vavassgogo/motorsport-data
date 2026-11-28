@@ -150,3 +150,16 @@ def test_alkamel_pick_prefers_last_hour_then_official():
     ]
     assert ad._pick(files, "23_time cards").endswith("24_Hour 24/23_Time Cards_Race.CSV")
     assert ad._pick(files, "03_results_").endswith("24_Hour 24/03_Results_Race_Official.CSV")
+
+
+def test_alkamel_tidy_name():
+    assert alkamel._tidy_name("Griffin PEEBLES") == "Griffin Peebles"
+    assert alkamel._tidy_name("Louis DELÉTRAZ") == "Louis Delétraz"
+    assert alkamel._tidy_name("Nick Tandy") == "Nick Tandy"
+
+
+def test_alkamel_hour_folders_both_styles():
+    ad = alkamel.AlkamelAdapter(alkamel.SERIES[0])
+    files = ["R/a/b/c/202510101430_Race/Hour 3/03_Classification_Race.CSV",
+             "R/a/b/c/202510101430_Race/Hour 4/03_Classification_Race.CSV"]
+    assert "Hour 4" in ad._pick(files, "03_classification_")

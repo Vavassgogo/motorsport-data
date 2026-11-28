@@ -14,12 +14,15 @@ Data: `https://vavassgogo.github.io/motorsport-data/index.json`
 | `motogp`, `moto2`, `moto3` | MotoGP classes | motogp.com results API + official Analysis PDFs | ✓ | ✓¹ | ✓ | 4 per lap |
 | `nascar-cup`, `nascar-oreilly`, `nascar-truck` | NASCAR national series | NASCAR results feed | ✓ | ✓ | ✓ | – |
 | `imsa`, `imsa-mpc` | IMSA WeatherTech, Michelin Pilot Challenge | Al Kamel classic timing site (public CSVs) | ✓ | ✓ | ✓ | 3 per lap |
-| `wec`, `elms`, `alms` | WEC, European and Asian Le Mans Series | Al Kamel classic site when it answers², otherwise Wikipedia | ✓ | ²| ² | ² |
+| `elms` | European Le Mans Series | Al Kamel classic timing site | ✓ | – | ✓ | 3 per lap |
+| `f4-spain`, `eurocup-3` | F4 Spanish Championship, Eurocup-3 | Al Kamel classic timing site | ✓ | – | ✓ | 3 per lap |
+| `wec`, `alms` | WEC, Asian Le Mans Series | Al Kamel classic site when it answers², otherwise Wikipedia | ✓ | ²| ² | ² |
 | `f2`, `f3`, `f1-academy` | FIA feeder series | Wikipedia³ | ✓ | pole only | – | – |
 | `indycar`, `formula-e`, `super-formula` | | Wikipedia | ✓ | pole only | – | – |
 
 ¹ MotoGP grid is built from Q2 (1–12) and Q1 (13 onwards); grid penalties are not applied.
-² Their classic Al Kamel sites returned 503 in November 2026. The build tries them every run
+² WEC and Asian Le Mans moved to Al Kamel's newer app, whose back end is private and isn't used;
+  their classic sites returned 503 in November 2026. The build tries them every run
   and falls back to Wikipedia results (no grid, laps or sectors) while they are down.
 ³ The FIA's F2/F3 timing PDFs restrict reproduction to the press, so they are not used.
 

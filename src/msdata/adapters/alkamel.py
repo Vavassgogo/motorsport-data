@@ -42,10 +42,14 @@ SERIES = [
                   r"IMSA WeatherTech"),
     AlkamelSeries("imsa-mpc", "IMSA Michelin Pilot Challenge", "imsa.results.alkamelcloud.com",
                   r"Michelin Pilot Challenge"),
-    # Classic sites for these hosts answered 503 in Nov 2026; they're tried each run
-    # and the Wikipedia results are used whenever they are down.
+    AlkamelSeries("elms", "European Le Mans Series", "elms.alkamelsystems.com", r"^\d+_European Le Mans Series$"),
+    AlkamelSeries("f4-spain", "F4 Spanish Championship", "f4spain-e3.alkamelsystems.com", r"F4\s*Spain",
+                  first_season=2024),
+    AlkamelSeries("eurocup-3", "Eurocup-3", "f4spain-e3.alkamelsystems.com", r"Eurocup\s*-?3",
+                  first_season=2024),
+    # WEC and Asian Le Mans moved to the new Al Kamel app (private back end, not used).
+    # These classic hosts answered 503 in Nov 2026; tried each run, Wikipedia used otherwise.
     AlkamelSeries("wec", "FIA World Endurance Championship", "fiawec.results.alkamelcloud.com", r"FIA WEC|WEC"),
-    AlkamelSeries("elms", "European Le Mans Series", "elms.results.alkamelcloud.com", r"European Le Mans|ELMS"),
     AlkamelSeries("alms", "Asian Le Mans Series", "alms.results.alkamelcloud.com", r"Asian Le Mans|ALMS"),
 ]
 
@@ -54,6 +58,12 @@ _STATUS = {"classified": Status.FINISHED, "retired": Status.DNF_OTHER, "not clas
            "dns": Status.DNS, "did not start": Status.DNS}
 _RESULT_PRIORITY = ("_official", "_provisional", "_unofficial", "")  # unsuffixed ranks last
 _RACE_FOLDER = re.compile(r"^(\d{12})_(Race(?:\s*\d+)?)$", re.I)
+_HOUR = re.compile(r"/(?:\d+_)?Hour (\d+)/")
+
+
+def _tidy_name(name: str) -> str:
+    """'Griffin PEEBLES' -> 'Griffin Peebles' (timing sheets capitalise surnames)."""
+    return " ".join(w.capitalize() if w.isupper() and len(w) > 1 else w for w in name.split())
 
 
 def _csv(raw: bytes) -> list[dict[str, str]]:
@@ -77,8 +87,19 @@ class AlkamelAdapter(Adapter):
         )
         self._events: dict[int, list[tuple[Event, dict]]] = {}
 
+    def _season_value(self, season: int) -> str:
+        """Option values differ per site ('25_2025' on IMSA, '20_2025' on ELMS): read them."""
+        if not hasattr(self, "_seasons"):
+            root = fetch(self.base, cache=False).decode("utf-8", "replace")
+            m = re.search(r'<select name="season"[^>]*>(.*?)</select>', root, re.S)
+            vals = re.findall(r'<option Value="([^"]+)"', m.group(1), re.I) if m else []
+            self._seasons = {int(v.split("_")[-1]): v for v in vals if v.split("_")[-1].isdigit()}
+        if season not in self._seasons:
+            raise FetchError(f"{self.cfg.host}: no season {season}")
+        return self._seasons[season]
+
     def _page(self, season: int, event: str | None, current: bool) -> str:
-        q = {"season": f"{season % 100:02d}_{season}"}
+        q = {"season": self._season_value(season)}
         if event:
             q["evvent"] = event
         return fetch(self.base + "?" + urllib.parse.urlencode(q), cache=not current).decode("utf-8", "replace")
@@ -137,7 +158,7 @@ class AlkamelAdapter(Adapter):
             # Latest hour folder first (it holds the complete race), then the most official version.
             name = f.split("/")[-1].lower().rsplit(".", 1)[0]
             pri = next((i for i, p in enumerate(_RESULT_PRIORITY[:-1]) if name.endswith(p)), len(_RESULT_PRIORITY))
-            hour = re.search(r"/(\d+)_Hour \d+/", f)
+            hour = _HOUR.search(f)
             return (-(int(hour.group(1)) if hour else 10_000), pri)
         return sorted(cands, key=score)[0]
 
@@ -145,7 +166,7 @@ class AlkamelAdapter(Adapter):
         if season not in self._events:
             self.calendar(season)
         files = next(f for ev, f in self._events[season] if ev.id == event.id)[ref.id]
-        res_file = self._pick(files, "03_results_")
+        res_file = self._pick(files, "03_results_") or self._pick(files, "03_classification_")
         if not res_file:
             raise FetchError("no results CSV")
         url = lambda f: self.base + urllib.parse.quote(f)
@@ -171,8 +192,9 @@ class AlkamelAdapter(Adapter):
             crew = []
             for k in range(1, 7):
                 first, last = r.get(f"DRIVER{k}_FIRSTNAME", ""), r.get(f"DRIVER{k}_SECONDNAME", "")
-                if first or last:
-                    full = f"{first} {last}".strip()
+                full = f"{first} {last}".strip() or r.get(f"DRIVER_{k}", "")
+                if full:
+                    full = _tidy_name(full)
                     crew.append(Competitor(slug(full), full, r.get(f"DRIVER{k}_COUNTRY") or None))
             gap = r.get("GAP_FIRST", "")
             results.append(Result(
@@ -193,7 +215,7 @@ class AlkamelAdapter(Adapter):
                 res.grid = i
 
         laps: list[Lap] = []
-        tc = self._pick(files, "23_time cards")
+        tc = self._pick(files, "23_time cards") or self._pick(files, "23_analysis_")
         urls = [url(res_file)]
         if tc:
             try:
@@ -205,7 +227,8 @@ class AlkamelAdapter(Adapter):
                         number=r["NUMBER"], lap=int(r["LAP_NUMBER"]), time_s=parse_clock(r.get("LAP_TIME")),
                         sectors=secs if any(s is not None for s in secs) else None,
                         pit=bool(r.get("CROSSING_FINISH_LINE_IN_PIT")),
-                        driver=r.get("DRIVER_NAME") or None, flag=r.get("FLAG_AT_FL") or None,
+                        driver=_tidy_name(r["DRIVER_NAME"]) if r.get("DRIVER_NAME") else None,
+                        flag=r.get("FLAG_AT_FL") or None,
                     ))
                 urls.append(url(tc))
             except FetchError:
