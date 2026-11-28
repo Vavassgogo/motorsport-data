@@ -17,6 +17,14 @@ class Adapter(ABC):
     def calendar(self, season: int) -> list[Event]:
         """Events of the season that have finished (the builder skips future ones)."""
 
+    def upcoming(self, season: int) -> list[dict]:
+        """Events still to run this season: [{round, name, date, circuit, sessions: [type, ...]}].
+
+        Sources that don't publish a schedule return nothing; the apps then show
+        no date for the next race rather than a guessed one.
+        """
+        return []
+
     @abstractmethod
     def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
         """Full results (and laps, where the source has them) for one session."""

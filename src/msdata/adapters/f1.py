@@ -99,6 +99,19 @@ class F1Adapter(Adapter):
             ))
         return events
 
+    def upcoming(self, season: int) -> list[dict]:
+        today = dt.date.today()
+        out = []
+        for race in _paged(str(season), "Races"):
+            if dt.date.fromisoformat(race["date"]) < today:
+                continue
+            out.append({"round": int(race["round"]), "name": race["raceName"], "date": race["date"],
+                        "start_utc": f"{race['date']}T{race.get('time', '00:00:00Z')}",
+                        "circuit": race["Circuit"]["circuitName"],
+                        "country": race["Circuit"]["Location"]["country"],
+                        "sessions": (["sprint"] if "Sprint" in race else []) + ["race"]})
+        return out
+
     def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
         rnd = event.round
         if ref.type == SessionType.QUALIFYING:

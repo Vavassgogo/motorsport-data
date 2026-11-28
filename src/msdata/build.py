@@ -6,6 +6,7 @@
 Layout written under --out:
     index.json                                   series list + capabilities + seasons
     {series}/{season}/calendar.json              finished events and their sessions
+    {series}/upcoming.json                       events still to run this season (where the source publishes them)
     {series}/{season}/drivers.json               season stats per driver (results, on-track passes)
     {series}/{season}/{event_id}/{session}.json  results (+ laps) for one session
 
@@ -101,6 +102,11 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
             except Exception as e:  # noqa: BLE001 - stats are extra; never block the data
                 print(f"[{sid} {season}] driver stats failed: {e}", file=sys.stderr)
             done_seasons.add(season)
+        try:
+            nxt = ad.upcoming(this_year)
+            _write(out / sid / "upcoming.json", {"series": sid, "season": this_year, "events": nxt})
+        except Exception as e:  # noqa: BLE001 - a schedule is a nice-to-have
+            print(f"[{sid}] upcoming failed: {e}", file=sys.stderr)
         index["series"][sid] = {**to_json(ad.info), "seasons": sorted(done_seasons)}
 
     index["generated_utc"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")

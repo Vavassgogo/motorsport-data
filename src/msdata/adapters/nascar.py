@@ -62,6 +62,18 @@ class NascarAdapter(Adapter):
             ))
         return events
 
+    def upcoming(self, season: int) -> list[dict]:
+        today = dt.date.today()
+        races = fetch_json(f"{FEED}/{season}/{self.num}/race_list_basic.json", cache=False)
+        races = sorted((r for r in races if r.get("race_type_id") == 1), key=lambda r: r["race_date"])
+        out = []
+        for rnd, r in enumerate(races, start=1):
+            if dt.date.fromisoformat(r["race_date"][:10]) < today:
+                continue
+            out.append({"round": rnd, "name": r["race_name"], "date": r["race_date"][:10],
+                        "start_utc": r["race_date"], "circuit": r["track_name"], "sessions": ["race"]})
+        return out
+
     def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
         public_id, race_id = ref.id.split("|")
         base = f"{FEED}/{season}/{self.num}/{race_id}"

@@ -4,6 +4,7 @@ official "Analysis" PDF of each session.
 """
 from __future__ import annotations
 
+import datetime as dt
 import io
 import re
 
@@ -90,6 +91,22 @@ class MotoGPAdapter(Adapter):
             ))
             events[-1].__dict__["_api"] = (e["id"], cat)
         return events
+
+    def upcoming(self, season: int) -> list[dict]:
+        today = dt.date.today().isoformat()
+        sid = self._season_id(season)
+        # The API's isFinished=false filter returns nothing, so take the full list by date.
+        allev = sorted((e for e in fetch_json(f"{API}/results/events?seasonUuid={sid}", cache=False)
+                        if not e.get("test")), key=lambda e: e["date_start"])
+        out = []
+        for rnd, e in enumerate(allev, start=1):
+            if e["date_end"][:10] < today:
+                continue
+            out.append({"round": rnd, "name": (e["name"] or "").title(), "date": e["date_end"][:10],
+                        "circuit": e["circuit"]["name"], "country": e["country"]["name"],
+                        # Sprints are a MotoGP-class format; the small classes race once.
+                        "sessions": (["sprint"] if self.series_id == "motogp" else []) + ["race"]})
+        return out
 
     # --- sessions --------------------------------------------------------
     def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
