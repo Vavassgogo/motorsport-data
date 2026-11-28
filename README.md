@@ -17,8 +17,11 @@ Data: `https://vavassgogo.github.io/motorsport-data/index.json`
 | `elms` | European Le Mans Series | Al Kamel classic timing site | ✓ | – | ✓ | 3 per lap |
 | `f4-spain`, `eurocup-3` | F4 Spanish Championship, Eurocup-3 | Al Kamel classic timing site | ✓ | – | ✓ | 3 per lap |
 | `wec`, `alms` | WEC, Asian Le Mans Series | Al Kamel classic site when it answers², otherwise Wikipedia | ✓ | ²| ² | ² |
-| `f2`, `f3`, `f1-academy` | FIA feeder series | Wikipedia³ | ✓ | pole only | – | – |
-| `indycar`, `formula-e`, `super-formula` | | Wikipedia | ✓ | pole only | – | – |
+| `f2`, `f3` | FIA Formula 2, Formula 3 | Wikipedia³ results, FIA sector analysis PDFs for laps | ✓ | pole only | ✓ (2024 on) | 3 per lap |
+| `indycar` | IndyCar Series | indycar.com results, INDYCAR Section Data reports | ✓ | ✓ | ✓ | ~12 sections per lap |
+| `motoe` | MotoE | motogp.com results API and timing PDFs | ✓ | ✓ | ✓ (2023 on) | 4 per lap |
+| `f1-academy`, `formula-e`, `super-formula` | | Wikipedia | ✓ | pole only | – | – |
+| `supercars`, `btcc`, `dtm`, `gtwc-europe` | Supercars, BTCC, DTM, GT World Challenge Europe | Wikipedia | ✓ | pole only | – | – |
 
 ¹ MotoGP grid is built from Q2 (1–12) and Q1 (13 onwards); grid penalties are not applied.
 ² WEC and Asian Le Mans moved to Al Kamel's newer app, whose back end is private and isn't used;
@@ -65,7 +68,7 @@ choosing the series and seasons.
 
 ## Credits
 
-Data comes from Jolpica-F1, motogp.com, NASCAR and Al Kamel Systems, and remains theirs.
+Data comes from Jolpica-F1, motogp.com, NASCAR, Al Kamel Systems, the FIA and INDYCAR, and remains theirs.
 Results for some series are taken from Wikipedia season articles, licensed under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); those files are
 shared under the same licence. This is an
