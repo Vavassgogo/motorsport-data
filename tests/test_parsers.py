@@ -78,3 +78,75 @@ def test_to_json_drops_nones_and_enums():
     r = Result(position=None, number="7", competitors=[Competitor("x", "X")], team=None, status=Status.DNF_OTHER)
     j = to_json(r)
     assert j["status"] == "dnf_other" and "position" not in j and "team" not in j
+
+
+# --- Wikipedia standings matrix ---------------------------------------------
+import gzip
+
+from msdata.adapters import alkamel
+from msdata.adapters.wikipedia import SERIES as WIKI, WikipediaAdapter, _cell_result
+from msdata.wikitable import Cell
+
+
+def _f2_2025():
+    ad = WikipediaAdapter(next(s for s in WIKI if s.id == "f2"))
+    html = gzip.decompress((FIX / "wikipedia_f2_2025.html.gz").read_bytes()).decode()
+    events, meta = ad._parse(2025, html)
+    ad._cache[2025] = (events, {"title": "2025 Formula 2 Championship", "sessions": meta})
+    return ad, events
+
+
+def test_wikipedia_f2_calendar():
+    _, events = _f2_2025()
+    assert len(events) == 14
+    assert events[0].circuit.name == "Albert Park Circuit"
+    assert events[0].date == "2025-03-16"
+    # Melbourne feature race was cancelled, so only the sprint exists
+    assert [s.id for s in events[0].sessions] == ["sprint"]
+    assert {s.id for s in events[1].sessions} == {"sprint", "race"}
+
+
+@pytest.mark.parametrize("session,winner,team", [
+    ("sprint", "Pepe Martí", "Campos Racing"),      # Dürksen crossed the line first, then DSQ
+    ("race", "Alex Dunne", "Rodin Motorsport"),
+])
+def test_wikipedia_f2_bahrain(session, winner, team):
+    ad, events = _f2_2025()
+    ev = events[1]
+    d = ad.session(2025, ev, next(s for s in ev.sessions if s.id == session))
+    winners = [r for r in d.results if r.position == 1]
+    assert len(winners) == 1 and winners[0].competitors[0].name == winner
+    assert winners[0].team == team
+    positions = [r.position for r in d.results if r.position]
+    assert positions == sorted(positions) and len(set(positions)) == len(positions)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("3", (3, Status.FINISHED, False)), ("1 P", (1, Status.FINISHED, True)),
+    ("22†", (22, Status.DNF_OTHER, False)), ("Ret", (None, Status.DNF_OTHER, False)),
+    ("DSQ", (None, Status.DSQ, False)), ("C", None), ("", None),
+])
+def test_wikipedia_cell(text, expected):
+    assert _cell_result(Cell(text, False)) == expected
+
+
+# --- Al Kamel classic CSV ---------------------------------------------------
+def test_alkamel_results_csv():
+    rows = alkamel._csv((FIX / "imsa_daytona2025_results.csv").read_bytes())
+    first = rows[0]
+    assert first["NUMBER"] == "7" and first["CLASS"] == "GTP" and first["STATUS"] == "Classified"
+    assert first["DRIVER3_SECONDNAME"] == "Nasr"
+    assert parse_clock(first["TOTAL_TIME"]) == pytest.approx(24 * 3600 + 38.019)
+
+
+def test_alkamel_pick_prefers_last_hour_then_official():
+    ad = alkamel.AlkamelAdapter(alkamel.SERIES[0])
+    files = [
+        "Results/x/e/c/202501251340_Race/06_Hour 6/23_Time Cards_Race_Unofficial.CSV",
+        "Results/x/e/c/202501251340_Race/24_Hour 24/23_Time Cards_Race.CSV",
+        "Results/x/e/c/202501251340_Race/24_Hour 24/03_Results_Race_Unofficial.CSV",
+        "Results/x/e/c/202501251340_Race/24_Hour 24/03_Results_Race_Official.CSV",
+        "Results/x/e/c/202501251340_Race/23_Hour 23/03_Results_Race_Official.CSV",
+    ]
+    assert ad._pick(files, "23_time cards").endswith("24_Hour 24/23_Time Cards_Race.CSV")
+    assert ad._pick(files, "03_results_").endswith("24_Hour 24/03_Results_Race_Official.CSV")

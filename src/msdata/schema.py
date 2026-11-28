@@ -115,6 +115,8 @@ class Lap:
     position: int | None = None
     pit: bool = False
     valid: bool = True
+    driver: str | None = None     # who was driving (endurance racing)
+    flag: str | None = None       # track state as the lap ended, e.g. "GF", "FCY", "SC"
 
 
 @dataclass

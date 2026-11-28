@@ -13,11 +13,17 @@ Data: `https://vavassgogo.github.io/motorsport-data/index.json`
 | `f1` | Formula 1 | Jolpica-F1 | ✓ | ✓ | ✓ | – |
 | `motogp`, `moto2`, `moto3` | MotoGP classes | motogp.com results API + official Analysis PDFs | ✓ | ✓¹ | ✓ | 4 per lap |
 | `nascar-cup`, `nascar-oreilly`, `nascar-truck` | NASCAR national series | NASCAR results feed | ✓ | ✓ | ✓ | – |
-
-Planned: F2 / F3 / F1 Academy (FIA timing PDFs), WEC / IMSA / ELMS / Asian Le Mans
-(results), IndyCar, Formula E.
+| `imsa`, `imsa-mpc` | IMSA WeatherTech, Michelin Pilot Challenge | Al Kamel classic timing site (public CSVs) | ✓ | ✓ | ✓ | 3 per lap |
+| `wec`, `elms`, `alms` | WEC, European and Asian Le Mans Series | Al Kamel classic site when it answers², otherwise Wikipedia | ✓ | ²| ² | ² |
+| `f2`, `f3`, `f1-academy` | FIA feeder series | Wikipedia³ | ✓ | pole only | – | – |
+| `indycar`, `formula-e`, `super-formula` | | Wikipedia | ✓ | pole only | – | – |
 
 ¹ MotoGP grid is built from Q2 (1–12) and Q1 (13 onwards); grid penalties are not applied.
+² Their classic Al Kamel sites returned 503 in November 2026. The build tries them every run
+  and falls back to Wikipedia results (no grid, laps or sectors) while they are down.
+³ The FIA's F2/F3 timing PDFs restrict reproduction to the press, so they are not used.
+
+Multi-class series report positions and grids within each class (`car_class`).
 
 ## Layout
 
@@ -55,6 +61,9 @@ choosing the series and seasons.
 
 ## Credits
 
-Data comes from Jolpica-F1, motogp.com and NASCAR, and remains theirs. This is an
+Data comes from Jolpica-F1, motogp.com, NASCAR and Al Kamel Systems, and remains theirs.
+Results for some series are taken from Wikipedia season articles, licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); those files are
+shared under the same licence. This is an
 independent, non-commercial project, not affiliated with or endorsed by any series,
 governing body or team.
