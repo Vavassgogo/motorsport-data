@@ -16,7 +16,7 @@ def all_adapters() -> dict[str, Adapter]:
         if sid in wiki:
             alkamel[sid] = FallbackAdapter(alkamel[sid], wiki.pop(sid))
     adapters: list[Adapter] = [
-        MotoGPAdapter("motogp"), MotoGPAdapter("moto2"), MotoGPAdapter("moto3"),
+        MotoGPAdapter("motogp"), MotoGPAdapter("moto2"), MotoGPAdapter("moto3"), MotoGPAdapter("motoe"),
         NascarAdapter("nascar-cup"), NascarAdapter("nascar-oreilly"), NascarAdapter("nascar-truck"),
         *alkamel.values(),
         *wiki.values(),

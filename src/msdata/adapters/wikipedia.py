@@ -60,6 +60,10 @@ SERIES: list[WikiSeries] = [
     WikiSeries("imsa", "IMSA SportsCar Championship", ["{y} IMSA SportsCar Championship"], multiclass=True),
     WikiSeries("elms", "European Le Mans Series", ["{y} European Le Mans Series"], multiclass=True),
     WikiSeries("alms", "Asian Le Mans Series", ["{p}–{s} Asian Le Mans Series"], multiclass=True, straddles=True),
+    WikiSeries("supercars", "Supercars Championship", ["{y} Supercars Championship"]),
+    WikiSeries("btcc", "British Touring Car Championship", ["{y} British Touring Car Championship"]),
+    WikiSeries("dtm", "DTM", ["{y} Deutsche Tourenwagen Masters", "{y} DTM"]),
+    WikiSeries("gtwc-europe", "GT World Challenge Europe", ["{y} GT World Challenge Europe"], multiclass=True),
 ]
 
 _MONTHS = {m: i for i, m in enumerate(
@@ -121,8 +125,12 @@ def _cell_result(cell: Cell) -> tuple[int | None, Status, bool] | None:
     if not toks or toks[0] in _NON_RESULT:
         return None
     head = toks[0].upper()
-    pole = "P" in toks[1:]
+    pole = any("P" in t for t in toks[1:] if t.isalpha() and t.isupper())
     retired_classified = "†" in toks
+    # Superscripts can come out glued to the position: "1FL" = 1st, fastest lap, led.
+    glued = re.fullmatch(r"(\d+)([A-Z]{1,4})", head)
+    if glued:
+        head, pole = glued.group(1), pole or "P" in glued.group(2)
     if head.isdigit():
         return int(head), (Status.DNF_OTHER if retired_classified else Status.FINISHED), pole
     if head in ("RET", "ACC"):
@@ -200,6 +208,12 @@ class WikipediaAdapter(Adapter):
             nh = _header_rows(t)
             top = t[0]
             sub = t[1] if nh >= 2 else None
+            # Some articles group rounds under a first header row ("Sprint Cup",
+            # "Endurance Cup"): then the rounds are in the last header row.
+            if nh >= 2 and any(t[nh - 1][c] is t[nh - 1][c + 1] for c in range(2, len(t[nh - 1]) - 1)) \
+                    and not all(re.fullmatch(r"(R|Race\s*)?\d+|[SF]R", t[nh - 1][c].text.strip(), re.I) or not t[nh - 1][c].text.strip()
+                                for c in range(2, len(t[nh - 1]))):
+                top, sub = t[nh - 1], None
             # columns between "Driver" and the points column are races
             cols = []
             seen_round_cells: list[int] = []
@@ -207,12 +221,18 @@ class WikipediaAdapter(Adapter):
                 label = top[c].text.strip()
                 if label.lower().startswith(("points", "pts")):
                     break
+                if label.lower() in ("no.", "no", "car", "team", "#"):
+                    continue
                 rid = id(top[c])
                 if rid not in seen_round_cells:
                     seen_round_cells.append(rid)
                 rnd = seen_round_cells.index(rid) + 1
                 race_label = sub[c].text.strip() if sub is not None and c < len(sub) and sub[c] is not top[c] else ""
                 race_label = re.sub(r"\[.*?\]", "", race_label).strip()
+                # Several unlabelled races in one round (BTCC, DTM): number them.
+                k = sum(1 for _, r, _ in cols if r == rnd) + 1
+                if not race_label and any(r == rnd for _, r, _ in cols) or not race_label and c + 1 < len(top) and top[c + 1] is top[c]:
+                    race_label = f"R{k}"
                 cols.append((c, rnd, race_label))
                 link_title = next((tt for h, tt in top[c].links if "/wiki/" in h and not h.startswith("/wiki/File:")
                                    and tt and not tt[0].isdigit() is False), None)
@@ -236,7 +256,7 @@ class WikipediaAdapter(Adapter):
                 names = []
                 for row in g:
                     names.extend(row[1].lines or [row[1].text])
-                names = [re.sub(r"\[.*?\]", "", n).strip() for n in names if n.strip()]
+                names = [re.sub(r"\s*\((?:[A-Z]{1,3}|R|G)\)$", "", re.sub(r"\[.*?\]", "", n)).strip() for n in names if n.strip()]
                 if not names or names[0].lower().startswith(("pos", "driver")):
                     continue
                 first = g[0]

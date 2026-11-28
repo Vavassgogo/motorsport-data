@@ -16,8 +16,8 @@ from .base import Adapter
 
 API = "https://api.motogp.pulselive.com/motogp/v1"
 
-_CATEGORY_MATCH = {"motogp": "MotoGP", "moto2": "Moto2", "moto3": "Moto3"}
-_NAMES = {"motogp": "MotoGP", "moto2": "Moto2", "moto3": "Moto3"}
+_CATEGORY_MATCH = {"motogp": "MotoGP", "moto2": "Moto2", "moto3": "Moto3", "motoe": "MotoE"}
+_NAMES = {"motogp": "MotoGP", "moto2": "Moto2", "moto3": "Moto3", "motoe": "MotoE"}
 
 # API session type -> (our id, type, label). Practice is skipped: the apps don't use it.
 _SESSIONS = {
@@ -46,7 +46,8 @@ class MotoGPAdapter(Adapter):
             id=series_id, name=_NAMES[series_id], vehicle="bike",
             source="motogp.com results API and official timing PDFs",
             capabilities=Capabilities(results=True, grid=True, laps=True, sectors=True),
-            spec_series=(series_id == "moto2"),   # single engine and tyre supplier, open chassis
+            # Moto2: single engine and tyre supplier, open chassis. MotoE: one bike for all.
+            spec_series=series_id in ("moto2", "motoe"),
             first_season=2022,
         )
 
@@ -75,10 +76,14 @@ class MotoGPAdapter(Adapter):
             if cat is None:   # class didn't race at this event
                 continue
             sessions = []
-            for s in fetch_json(f"{API}/results/sessions?eventUuid={e['id']}&categoryUuid={cat}"):
-                if s["type"] in _SESSIONS:
-                    sid_, typ, label = _SESSIONS[s["type"]]
-                    sessions.append(SessionRef(f"{sid_}|{s['id']}", typ, label, s.get("date")))
+            api_sessions = [s for s in fetch_json(f"{API}/results/sessions?eventUuid={e['id']}&categoryUuid={cat}")
+                            if s["type"] in _SESSIONS]
+            for s in api_sessions:
+                sid_, typ, label = _SESSIONS[s["type"]]
+                # MotoE runs two races a weekend: race1 / race2.
+                if sum(1 for x in api_sessions if x["type"] == s["type"]) > 1 and s.get("number"):
+                    sid_, label = f"{sid_}{s['number']}", f"{label} {s['number']}"
+                sessions.append(SessionRef(f"{sid_}|{s['id']}", typ, label, s.get("date")))
             if not any(s.type == SessionType.RACE for s in sessions):
                 continue
             c = e["circuit"]

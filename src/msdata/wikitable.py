@@ -46,6 +46,10 @@ class _TableParser(HTMLParser):
         elif self._cell is not None:
             if tag in ("sup",) and "reference" in (a.get("class") or ""):
                 self._skip += 1
+            elif tag == "sup":
+                # Superscripts (qualifying position, fastest lap) must not glue onto the
+                # result: "8<sup>2</sup>" is 8th, not 82nd.
+                self._buf.append(" ")
             elif tag in ("style", "script"):
                 self._skip += 1
             elif tag == "br":

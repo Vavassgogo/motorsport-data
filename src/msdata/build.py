@@ -74,7 +74,10 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
 
     for sid in series:
         ad = adapters[sid]
-        years = seasons or list(range(max(ad.info.first_season, this_year - 4), this_year + 1))
+        # Most sources keep the last five seasons; some (F1) go back to their first season.
+        oldest = ad.info.first_season if getattr(ad, "full_history", False) else max(ad.info.first_season, this_year - 4)
+        # Newest first, so a time-budgeted run spends its time on recent seasons.
+        years = seasons or list(range(this_year, oldest - 1, -1))
         done_seasons = set(index["series"].get(sid, {}).get("seasons", []))
         for season in years:
             if deadline and time.monotonic() > deadline:
