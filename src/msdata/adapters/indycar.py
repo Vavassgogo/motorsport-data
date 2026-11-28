@@ -58,7 +58,9 @@ def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[t
     """
     import pypdf
     reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
-    cars: dict[str, list[tuple[int, list[float]]]] = {}
+    # Wide tables (up to ~22 sections) continue on the next page: a lap's values are
+    # the concatenation, in page order, of its row on each page.
+    cars: dict[str, dict[int, list[float]]] = {}
     for page in reader.pages:
         text = page.extract_text() or ""
         m = re.search(r"Section Data for Car\s+(\w+)\s+-", text)
@@ -66,11 +68,11 @@ def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[t
             continue
         lines = [x.strip() for x in text.splitlines()]
         first_t = next((i for i, x in enumerate(lines) if x == "T"), None)
-        header = " ".join(lines[:first_t]) if first_t is not None else ""
-        # The per-car pit-lane table ("PO to SF", "Alt S/F") has no turn sections.
-        if "FS-PI" not in header and "Turn" not in header:
+        # The per-car pit-lane table ("PO to SF", "Alt S/F") has no track sections.
+        cols = [x for x in lines[1:first_t or 1]]
+        if not cols or cols[0].startswith("PO to"):
             continue
-        rows = cars.setdefault(m.group(1), [])
+        rows = cars.setdefault(m.group(1), {})
         i = 0
         while i < len(lines) - 1:
             if lines[i].isdigit() and lines[i + 1] == "T":
@@ -79,19 +81,17 @@ def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[t
                     vals.append(float(lines[j]))
                     j += 1
                 if vals:
-                    rows.append((lap, vals))
+                    rows.setdefault(lap, []).extend(vals)
                 i = j
             else:
                 i += 1
     out = {}
-    for car, rows in cars.items():
-        if not rows:
+    for car, by_lap in cars.items():
+        if not by_lap:
             continue
+        rows = sorted(by_lap.items())
         counts = sorted(len(v) for _, v in rows)
         n = counts[len(counts) // 2] - 1          # sections; the next value is the lap time
-        # A lap appears once; keep the first reading of each.
-        seen: set[int] = set()
-        rows = [r for r in rows if not (r[0] in seen or seen.add(r[0]))]
         laps = []
         for lap, vals in sorted(rows):
             # The lap time is the value that equals the sum of the sections before it.
