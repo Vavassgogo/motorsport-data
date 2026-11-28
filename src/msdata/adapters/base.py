@@ -9,6 +9,9 @@ class Adapter(ABC):
     """One adapter per data source; a source can serve several series (MotoGP/Moto2/Moto3)."""
 
     info: SeriesInfo
+    # Bump when the adapter's output changes; the builder refetches sessions written
+    # by an older version instead of keeping them.
+    version: int = 1
 
     @abstractmethod
     def calendar(self, season: int) -> list[Event]:

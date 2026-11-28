@@ -76,6 +76,8 @@ def _csv(raw: bytes) -> list[dict[str, str]]:
 
 
 class AlkamelAdapter(Adapter):
+    version = 2   # v2: retirements detected from the time cards; lap elapsed time
+
     def __init__(self, cfg: AlkamelSeries):
         self.cfg = cfg
         self.base = f"https://{cfg.host}/"
@@ -180,11 +182,49 @@ class AlkamelAdapter(Adapter):
                 pass
         overall_grid = {r.get("NUMBER"): int(r["POSITION"]) for r in grid_rows if r.get("POSITION", "").isdigit()}
 
+        # ---- laps first: they say who was still running at the end ----
+        laps: list[Lap] = []
+        tc = self._pick(files, "23_time cards") or self._pick(files, "23_analysis_")
+        urls = [url(res_file)]
+        if tc:
+            try:
+                for r in _csv(fetch(url(tc))):
+                    if not r.get("LAP_NUMBER", "").isdigit():
+                        continue
+                    secs = [parse_clock(r.get(k)) for k in ("S1", "S2", "S3")]
+                    laps.append(Lap(
+                        number=r["NUMBER"], lap=int(r["LAP_NUMBER"]), time_s=parse_clock(r.get("LAP_TIME")),
+                        sectors=secs if any(s is not None for s in secs) else None,
+                        pit=bool(r.get("CROSSING_FINISH_LINE_IN_PIT")),
+                        elapsed_s=parse_clock(r.get("ELAPSED")),
+                        driver=_tidy_name(r["DRIVER_NAME"]) if r.get("DRIVER_NAME") else None,
+                        flag=r.get("FLAG_AT_FL") or None,
+                    ))
+                urls.append(url(tc))
+            except FetchError:
+                pass
+        last_cross: dict[str, float] = {}
+        for lp in laps:
+            if lp.elapsed_s is not None:
+                last_cross[lp.number] = max(last_cross.get(lp.number, 0.0), lp.elapsed_s)
+
+        ordered = sorted(rows, key=lambda r: int(r["POSITION"]) if r.get("POSITION", "").isdigit() else 9999)
+        # The chequered flag falls when the overall leader completes the race; every
+        # car that crosses the line after that took the flag. A car whose last crossing
+        # is earlier had stopped, even if the timing sheet calls it "Classified"
+        # (IMSA classifies every car; WEC/ELMS classify retirees past 70% distance).
+        leader = next((r["NUMBER"] for r in ordered if r.get("POSITION") == "1"), None)
+        flag_time = last_cross.get(leader) if leader else None
+
         results: list[Result] = []
         class_pos: dict[str, int] = {}
-        for r in sorted(rows, key=lambda r: int(r["POSITION"]) if r.get("POSITION", "").isdigit() else 9999):
+        for r in ordered:
             cls = r.get("CLASS") or None
             st = _STATUS.get(r.get("STATUS", "").lower(), Status.DNF_OTHER)
+            detail = r.get("STATUS") or None
+            if st == Status.FINISHED and flag_time is not None and r["NUMBER"] in last_cross \
+                    and last_cross[r["NUMBER"]] < flag_time - 1.0:
+                st, detail = Status.DNF_OTHER, f"{detail} (not running at the finish)"
             pos = None
             if st == Status.FINISHED and r.get("POSITION", "").isdigit():
                 class_pos[cls] = class_pos.get(cls, 0) + 1
@@ -200,7 +240,7 @@ class AlkamelAdapter(Adapter):
             results.append(Result(
                 position=pos, number=r["NUMBER"], competitors=crew, team=r.get("TEAM") or None,
                 constructor=r.get("VEHICLE") or None, car_class=cls, status=st,
-                status_detail=r.get("STATUS") or None,
+                status_detail=detail,
                 laps=int(r["LAPS"]) if r.get("LAPS", "").isdigit() else None,
                 time_s=parse_clock(r.get("TOTAL_TIME")),
                 gap_laps=int(gap.split()[0]) if gap.endswith(("Lap", "Laps")) else None,
@@ -214,25 +254,6 @@ class AlkamelAdapter(Adapter):
             for i, res in enumerate(lst, start=1):
                 res.grid = i
 
-        laps: list[Lap] = []
-        tc = self._pick(files, "23_time cards") or self._pick(files, "23_analysis_")
-        urls = [url(res_file)]
-        if tc:
-            try:
-                for r in _csv(fetch(url(tc))):
-                    if not r.get("LAP_NUMBER", "").isdigit():
-                        continue
-                    secs = [parse_clock(r.get(k)) for k in ("S1", "S2", "S3")]
-                    laps.append(Lap(
-                        number=r["NUMBER"], lap=int(r["LAP_NUMBER"]), time_s=parse_clock(r.get("LAP_TIME")),
-                        sectors=secs if any(s is not None for s in secs) else None,
-                        pit=bool(r.get("CROSSING_FINISH_LINE_IN_PIT")),
-                        driver=_tidy_name(r["DRIVER_NAME"]) if r.get("DRIVER_NAME") else None,
-                        flag=r.get("FLAG_AT_FL") or None,
-                    ))
-                urls.append(url(tc))
-            except FetchError:
-                pass
         return SessionData(series=self.cfg.id, season=season, event_id=event.id, session=ref,
                            results=results, laps=laps, sector_count=3 if laps else None, source_urls=urls,
                            notes=["Positions and grid are within each class. Retirement causes are not published."])
@@ -244,6 +265,7 @@ class FallbackAdapter(Adapter):
     def __init__(self, primary: Adapter, fallback: Adapter):
         self.primary, self.fallback = primary, fallback
         self.info = primary.info
+        self.version = primary.version
         self._used: dict[int, Adapter] = {}
 
     def calendar(self, season: int) -> list[Event]:

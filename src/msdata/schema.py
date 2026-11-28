@@ -115,6 +115,7 @@ class Lap:
     position: int | None = None
     pit: bool = False
     valid: bool = True
+    elapsed_s: float | None = None  # race time when the car crossed the line (start = 0)
     driver: str | None = None     # who was driving (endurance racing)
     flag: str | None = None       # track state as the lap ended, e.g. "GF", "FCY", "SC"
 
@@ -130,6 +131,7 @@ class SessionData:
     sector_count: int | None = None
     notes: list[str] = field(default_factory=list)
     source_urls: list[str] = field(default_factory=list)
+    adapter_version: int = 1
 
 
 def to_json(obj: Any) -> Any:

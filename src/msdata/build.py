@@ -32,6 +32,13 @@ def _write(path: Path, obj) -> None:
     tmp.replace(path)
 
 
+def _version(path: Path) -> int:
+    try:
+        return int(json.loads(path.read_text()).get("adapter_version", 1))
+    except (ValueError, OSError):
+        return 0
+
+
 def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool,
           budget_min: float | None = None) -> int:
     adapters = all_adapters()
@@ -60,7 +67,7 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                 for ref in ev.sessions:
                     public_id = ref.id.split("|")[0]
                     path = out / sid / str(season) / ev.id / f"{public_id}.json"
-                    if path.exists() and not refresh:
+                    if path.exists() and not refresh and _version(path) >= ad.version:
                         continue
                     if deadline and time.monotonic() > deadline:
                         print(f"time budget reached; stopping before {sid} {season} {ev.id}")
@@ -74,6 +81,7 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                         continue
                     if not data.results:
                         continue
+                    data.adapter_version = ad.version
                     _write(path, to_json(data))
                     print(f"[{sid} {season}] {ev.id}/{public_id}: {len(data.results)} results, {len(data.laps)} laps")
             cal = []
