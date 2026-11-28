@@ -85,3 +85,12 @@ def test_fia_document_names_and_lap_rebuild():
     assert laps[("2", 1)].elapsed_s - laps[("1", 1)].elapsed_s == 1.0
     assert laps[("1", 2)].sectors == [37.0, 34.0, 30.0]
     assert laps[("1", 2)].elapsed_s == laps[("1", 1)].elapsed_s + 101.0
+
+
+def test_indycar_status_and_clock():
+    from msdata.adapters.indycar import _clock, _status
+    from msdata.schema import Status
+    assert _status("Running") == Status.FINISHED
+    assert _status("Contact") == Status.DNF_ACCIDENT
+    assert _status("Mechanical") == Status.DNF_MECHANICAL
+    assert abs(_clock("02:01:06.0311") - 7266.0311) < 1e-6

@@ -4,6 +4,7 @@ from .adapters.alkamel import SERIES as ALKAMEL, AlkamelAdapter, FallbackAdapter
 from .adapters.base import Adapter
 from .adapters.f1 import F1Adapter
 from .adapters.fia_timing import FiaTimingAdapter
+from .adapters.indycar import IndyCarAdapter
 from .adapters.motogp import MotoGPAdapter
 from .adapters.nascar import NascarAdapter
 from .adapters.wikipedia import SERIES as WIKI, WikipediaAdapter
@@ -20,6 +21,9 @@ def all_adapters() -> dict[str, Adapter]:
     for sid in ("f2", "f3"):
         if sid in wiki:
             wiki[sid] = FiaTimingAdapter(wiki[sid], sid)
+    # IndyCar: indycar.com results and section timing; Wikipedia if that feed fails.
+    if "indycar" in wiki:
+        wiki["indycar"] = FallbackAdapter(IndyCarAdapter(), wiki["indycar"])
     adapters: list[Adapter] = [
         MotoGPAdapter("motogp"), MotoGPAdapter("moto2"), MotoGPAdapter("moto3"), MotoGPAdapter("motoe"),
         NascarAdapter("nascar-cup"), NascarAdapter("nascar-oreilly"), NascarAdapter("nascar-truck"),

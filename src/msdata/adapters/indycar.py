@@ -1,0 +1,225 @@
+"""NTT IndyCar Series: results from indycar.com's results data (the feed its results
+pages load), laps from the official Section Data report (INDYCAR timing, PDF).
+
+The Section Data report lists every lap of every car split into a dozen timing
+sections; the sections add up to the lap time. Those sections are what the
+replay moves the cars between.
+
+Lap 1 is timed from each car's own crossing at the green flag, so the cars'
+staggered positions in the rolling start are estimated from the grid (about
+0.4 s a row-pair).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import io
+import re
+
+from ..http import FetchError, fetch, fetch_json
+from ..schema import (Capabilities, Circuit, Competitor, Event, Lap, Result, SeriesInfo, SessionData,
+                      SessionRef, SessionType, Status)
+from ..util import slug
+from .base import Adapter
+
+SITE = "https://www.indycar.com"
+CDN = "http://www.imscdn.com/"
+SERIES_ID = "b856a4f1-e85c-4fac-8c36-fd58d962227a"   # NTT INDYCAR SERIES on indycar.com
+GRID_STAGGER_S = 0.4
+
+
+def _status(text: str | None) -> Status:
+    t = (text or "").lower()
+    if t in ("running", ""):
+        return Status.FINISHED
+    if any(w in t for w in ("contact", "accident", "crash")):
+        return Status.DNF_ACCIDENT
+    if any(w in t for w in ("mechanical", "engine", "gearbox", "electrical", "suspension", "fuel", "brakes")):
+        return Status.DNF_MECHANICAL
+    if "did not start" in t or t == "dns":
+        return Status.DNS
+    return Status.DNF_OTHER
+
+
+def _clock(text: str | None) -> float | None:
+    if not text:
+        return None
+    parts = text.split(":")
+    try:
+        return sum(float(p) * 60 ** i for i, p in enumerate(reversed(parts)))
+    except ValueError:
+        return None
+
+
+def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[tuple[int, list[float], float, bool]]]]:
+    """-> (track name, car -> [(lap, section times, lap time, pitted)])."""
+    import pdfplumber
+    track, cars = None, {}
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        for page in pdf.pages:
+            text = page.extract_text() or ""
+            if track is None:
+                m = re.search(r"Track:\s*(.+?)\s+\d+\.\d+\s+mile", text)
+                track = m.group(1).strip() if m else None
+            m = re.search(r"Section Data for Car\s+(\w+)\s+-", text)
+            if not m:
+                continue
+            car = m.group(1)
+            rows = cars.setdefault(car, [])
+            lines = text.splitlines()
+            pending: list[float] | None = None
+            main = False
+            for line in lines:
+                toks = line.split()
+                if line.startswith("Lap T/S"):
+                    # the per-car pit-lane table ("PO to SF", "SF to PI") follows the lap table
+                    main = "PO to SF" not in line and "SF to PI" not in line
+                    continue
+                if not main:
+                    continue
+                if toks and toks[0] == "T":
+                    pending = [float(x) for x in toks[1:] if re.fullmatch(r"\d+\.\d+", x)]
+                elif pending is not None and len(toks) == 1 and toks[0].isdigit():
+                    rows.append((int(toks[0]), pending))
+                    pending = None
+    out = {}
+    for car, rows in cars.items():
+        if not rows:
+            continue
+        counts = sorted(len(v) for _, v in rows)
+        n = counts[len(counts) // 2] - 1          # sections; the next value is the lap time
+        # A lap appears once; keep the first reading of each.
+        seen: set[int] = set()
+        rows = [r for r in rows if not (r[0] in seen or seen.add(r[0]))]
+        laps = []
+        for lap, vals in sorted(rows):
+            # The lap time is the value that equals the sum of the sections before it.
+            # Pit laps drop sections (pit-in) or start at pit out and add "PI to PO",
+            # so their sections don't line up with the columns: keep the lap time only.
+            k = next((i for i in range(1, len(vals)) if abs(sum(vals[:i]) - vals[i]) < 0.02), None)
+            if k is not None:
+                regular = k == n and len(vals) == n + 1
+                laps.append((lap, vals[:k] if regular else [], vals[k], not regular))
+            elif len(vals) >= max(n + 1, 2):      # pit out: sections from pit exit, lap, then "PI to PO"
+                laps.append((lap, [], vals[-2], True))
+            elif vals:                    # pit in: sections up to pit entry, then the lap
+                laps.append((lap, [], vals[-1], True))
+        out[car] = laps
+    return track, out
+
+
+class IndyCarAdapter(Adapter):
+    version = 1
+
+    def __init__(self):
+        self.info = SeriesInfo(id="indycar", name="IndyCar Series", vehicle="car",
+                               source="indycar.com results and INDYCAR Section Data reports",
+                               capabilities=Capabilities(results=True, grid=True, laps=True, sectors=True),
+                               spec_series=True, first_season=2022)
+        self._seasons: dict[int, dict] = {}
+        self._details: dict[str, dict] = {}
+
+    def _season(self, season: int) -> dict:
+        if season not in self._seasons:
+            rows = fetch_json(f"{SITE}/api/results/SeasonDropDown?id={SERIES_ID}", cache=False)
+            self._seasons.update({int(r["Year"]): r for r in rows})
+        if season not in self._seasons:
+            raise FetchError(f"no IndyCar season {season}")
+        return self._seasons[season]
+
+    def _session_details(self, sid: str, cache: bool = True) -> dict:
+        if sid not in self._details:
+            self._details[sid] = fetch_json(f"{SITE}/api/results/EventsSessionDetails?id={sid}", cache=cache)
+        return self._details[sid]
+
+    @staticmethod
+    def _report(details: dict, kind: str) -> str | None:
+        for r in details.get("SessionReports") or []:
+            if r.get("DocumentType") == kind and r.get("Url"):
+                return CDN + r["Url"]
+        return None
+
+    def calendar(self, season: int) -> list[Event]:
+        today = dt.date.today()
+        events = []
+        for e in self._season(season)["Events"]:
+            race = next((s for s in e["Sessions"] if s["SessionName"].strip().lower() == "race"), None)
+            if not race:
+                continue
+            d = self._session_details(race["EventsSessionID"], cache=False)
+            raw = (d.get("SessionDate") or "").strip()
+            date = ""
+            m = re.match(r"/Date\((\d+)", raw)
+            if m:
+                date = dt.datetime.fromtimestamp(int(m.group(1)) / 1000, dt.timezone.utc).date().isoformat()
+            else:
+                for fmt in ("%m/%d/%Y", "%Y-%m-%d"):
+                    try:
+                        date = dt.datetime.strptime(raw.split()[0], fmt).date().isoformat()
+                        break
+                    except (ValueError, IndexError):
+                        continue
+            if not d.get("records") or not date or dt.date.fromisoformat(date) >= today:
+                continue
+            track = e["EventName"]
+            chart = self._report(d, "Lap Chart")
+            if chart:
+                try:
+                    import pdfplumber
+                    with pdfplumber.open(io.BytesIO(fetch(chart))) as pdf:
+                        t = pdf.pages[0].extract_text() or ""
+                    mt = re.search(r"Track:\s*(.+?)\s*-?\s*\d+\.\d+\s+mile", t)
+                    if mt:
+                        track = mt.group(1).strip()
+                except Exception:  # noqa: BLE001 - the name is cosmetic
+                    pass
+            events.append((date, e, race, track))
+        events.sort(key=lambda x: x[0])
+        out = []
+        for rnd, (date, e, race, track) in enumerate(events, start=1):
+            out.append(Event(id=f"{rnd:02d}-{slug(e['EventName'])[:40]}", round=rnd, name=e["EventName"], date=date,
+                             circuit=Circuit(id=slug(track), name=track),
+                             sessions=[SessionRef(f"race|{race['EventsSessionID']}", SessionType.RACE, "Race", date)]))
+        return out
+
+    def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
+        sid = ref.id.split("|")[1]
+        d = self._session_details(sid)
+        results = []
+        for r in sorted(d.get("records") or [], key=lambda r: r.get("PositionFinish") or 999):
+            if r.get("IsDeleted"):
+                continue
+            name = r.get("DriverName") or f"{r.get('FirstName', '')} {r.get('LastName', '')}".strip()
+            status = _status(r.get("Status"))
+            results.append(Result(
+                position=r.get("PositionFinish"), number=str(r.get("CarNumber")),
+                competitors=[Competitor(id=slug(name), name=name)], team=r.get("TeamName"),
+                status=status, grid=r.get("PositionStart"), laps=r.get("LapsComplete"),
+                time_s=_clock(r.get("ElapsedTime")) if status == Status.FINISHED else None,
+                points=float(r.get("PointsEarned") or 0), status_detail=r.get("Status")))
+        laps: list[Lap] = []
+        notes, urls = [], [f"{SITE}/results"]
+        report = self._report(d, "Section Results")
+        if report:
+            try:
+                _, cars = parse_section_report(fetch(report))
+                grid = {r.number: r.grid or 0 for r in results}
+                for car, rows in cars.items():
+                    clock = max(grid.get(car, 1) - 1, 0) * GRID_STAGGER_S
+                    for lap, secs, lt, pit in rows:
+                        clock += lt
+                        laps.append(Lap(number=car, lap=lap, time_s=lt, sectors=secs or None, pit=pit,
+                                        elapsed_s=round(clock, 4)))
+                urls.append(report)
+                notes.append("Laps and sections from the INDYCAR Section Data report; "
+                             "the rolling-start stagger on lap 1 is estimated from the grid.")
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"Section report unreadable: {e}")
+        n_sec = None
+        if laps:
+            lens = sorted(len(l.sectors or []) for l in laps)
+            n_sec = lens[len(lens) // 2]
+            for l in laps:
+                if l.sectors is not None and len(l.sectors) != n_sec:
+                    l.sectors = None
+        return SessionData(series="indycar", season=season, event_id=event.id, session=ref,
+                           results=results, laps=laps, sector_count=n_sec, notes=notes, source_urls=urls)
