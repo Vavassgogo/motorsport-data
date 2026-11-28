@@ -1,0 +1,240 @@
+"""MotoGP, Moto2 and Moto3 via the public results API behind motogp.com
+(api.motogp.pulselive.com, no key), plus lap and sector times read from the
+official "Analysis" PDF of each session.
+"""
+from __future__ import annotations
+
+import io
+import re
+
+from ..http import FetchError, fetch, fetch_json
+from ..schema import (Capabilities, Circuit, Competitor, Event, Lap, Result, SeriesInfo,
+                      SessionData, SessionRef, SessionType, Status)
+from ..util import parse_clock, slug
+from .base import Adapter
+
+API = "https://api.motogp.pulselive.com/motogp/v1"
+
+_CATEGORY_MATCH = {"motogp": "MotoGP", "moto2": "Moto2", "moto3": "Moto3"}
+_NAMES = {"motogp": "MotoGP", "moto2": "Moto2", "moto3": "Moto3"}
+
+# API session type -> (our id, type, label). Practice is skipped: the apps don't use it.
+_SESSIONS = {
+    "RAC": ("race", SessionType.RACE, "Race"),
+    "SPR": ("sprint", SessionType.SPRINT, "Sprint"),
+}
+
+
+def _status(api_status: str, position) -> Status:
+    s = (api_status or "").upper()
+    if s == "INSTND" and position is not None:
+        return Status.FINISHED
+    if s in ("DSQ", "DQ", "EXC"):
+        return Status.DSQ
+    if s in ("DNS", "NOTSTARTED"):
+        return Status.DNS
+    # "OUTSTND" (out of the standings): the API doesn't say why. In MotoGP the large
+    # majority are falls, but it isn't recorded, so stay honest and call it other.
+    return Status.DNF_OTHER
+
+
+class MotoGPAdapter(Adapter):
+    def __init__(self, series_id: str):
+        self.series_id = series_id
+        self.info = SeriesInfo(
+            id=series_id, name=_NAMES[series_id], vehicle="bike",
+            source="motogp.com results API and official timing PDFs",
+            capabilities=Capabilities(results=True, grid=True, laps=True, sectors=True),
+            spec_series=(series_id == "moto2"),   # single engine and tyre supplier, open chassis
+            first_season=2022,
+        )
+
+    # --- discovery -------------------------------------------------------
+    def _season_id(self, season: int) -> str:
+        for s in fetch_json(f"{API}/results/seasons", cache=False):
+            if s["year"] == season:
+                return s["id"]
+        raise FetchError(f"no MotoGP season {season}")
+
+    def _category_id(self, event_uuid: str) -> str | None:
+        want = _CATEGORY_MATCH[self.series_id]
+        for c in fetch_json(f"{API}/results/categories?eventUuid={event_uuid}"):
+            if c["name"].replace("™", "").strip() == want:
+                return c["id"]
+        return None
+
+    def calendar(self, season: int) -> list[Event]:
+        sid = self._season_id(season)
+        raw = [e for e in fetch_json(f"{API}/results/events?seasonUuid={sid}&isFinished=true", cache=False)
+               if not e.get("test")]
+        raw.sort(key=lambda e: e["date_start"])
+        events = []
+        for rnd, e in enumerate(raw, start=1):
+            cat = self._category_id(e["id"])
+            if cat is None:   # class didn't race at this event
+                continue
+            sessions = []
+            for s in fetch_json(f"{API}/results/sessions?eventUuid={e['id']}&categoryUuid={cat}"):
+                if s["type"] in _SESSIONS:
+                    sid_, typ, label = _SESSIONS[s["type"]]
+                    sessions.append(SessionRef(f"{sid_}|{s['id']}", typ, label, s.get("date")))
+            if not any(s.type == SessionType.RACE for s in sessions):
+                continue
+            c = e["circuit"]
+            events.append(Event(
+                id=f"{rnd:02d}-{slug(e['short_name'] or e['name'])}",
+                round=rnd, name=(e["name"] or "").title(), date=e["date_end"][:10],
+                circuit=Circuit(id=slug(c["name"]), name=c["name"], locality=c.get("place"),
+                                country=e["country"]["name"]),
+                sessions=sessions,
+            ))
+            events[-1].__dict__["_api"] = (e["id"], cat)
+        return events
+
+    # --- sessions --------------------------------------------------------
+    def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
+        public_id, api_id = ref.id.split("|")
+        clean_ref = SessionRef(public_id, ref.type, ref.name, ref.start_utc)
+        data = fetch_json(f"{API}/results/session/{api_id}/classification?test=false")
+        rows = data.get("classification", [])
+        winner = None
+        results = []
+        for r in rows:
+            rider = r["rider"]
+            pos = r.get("position")
+            t = parse_clock(r.get("time"))
+            gap = r.get("gap") or {}
+            if pos == 1:
+                winner = t
+            status = _status(r.get("status"), pos)
+            results.append(Result(
+                position=pos, number=str(rider["number"]),
+                competitors=[Competitor(str(rider.get("riders_api_uuid") or rider["id"]), rider["full_name"],
+                                        (rider.get("country") or {}).get("iso"))],
+                team=(r.get("team") or {}).get("name"),
+                constructor=(r.get("constructor") or {}).get("name"),
+                status=status, status_detail=r.get("status"),
+                laps=r.get("total_laps"), time_s=t,
+                gap_s=parse_clock(gap.get("first")) if pos and pos > 1 else (0.0 if pos == 1 else None),
+                gap_laps=int(gap["lap"]) if gap.get("lap") and gap["lap"] != "0" and status == Status.FINISHED else None,
+                points=r.get("points"),
+            ))
+        del winner
+        urls = [f"{API}/results/session/{api_id}/classification"]
+        self._attach_grid(event, ref.type, results)
+        laps: list[Lap] = []
+        pdf_url = (data.get("files") or {}).get("analysis") or _analysis_url(data.get("file"))
+        if pdf_url:
+            try:
+                laps = parse_analysis_pdf(fetch(pdf_url))
+                urls.append(pdf_url)
+            except FetchError:
+                pass
+        return SessionData(series=self.series_id, season=season, event_id=event.id, session=clean_ref,
+                           results=results, laps=laps, sector_count=4 if laps else None,
+                           source_urls=urls,
+                           notes=["Retirement causes are not published by the API; non-finishers are dnf_other."])
+
+    def _attach_grid(self, event: Event, typ: SessionType, results: list[Result]) -> None:
+        """Grid from qualifying: Q2 sets 1-12, Q1 positions 3+ fill 13 onwards.
+        Grid penalties are not applied (the API doesn't expose the final grid)."""
+        api = event.__dict__.get("_api")
+        if not api:
+            return
+        sess = fetch_json(f"{API}/results/sessions?eventUuid={api[0]}&categoryUuid={api[1]}")
+        q = {s.get("number"): s["id"] for s in sess if s["type"] == "Q"}
+        if 2 not in q:
+            return
+        order: list[str] = []
+        for r in fetch_json(f"{API}/results/session/{q[2]}/classification?test=false").get("classification", []):
+            order.append(str(r["rider"]["number"]))
+        if 1 in q:
+            for r in fetch_json(f"{API}/results/session/{q[1]}/classification?test=false").get("classification", []):
+                n = str(r["rider"]["number"])
+                if n not in order and (r.get("position") or 0) >= 3:
+                    order.append(n)
+        grid = {n: i + 1 for i, n in enumerate(order)}
+        for r in results:
+            r.grid = grid.get(r.number)
+
+
+def _analysis_url(classification_pdf: str | None) -> str | None:
+    if not classification_pdf:
+        return None
+    return classification_pdf.rsplit("/", 1)[0] + "/Analysis.pdf"
+
+
+# --- Analysis PDF ---------------------------------------------------------
+_TIME = re.compile(r"^\*?(\d+'\d\d\.\d{3}|\d{1,3}\.\d{3})\*?$")
+_SPEED = re.compile(r"^\d{2,3}\.\d$")
+
+
+def _parse_lap_line(text: str):
+    """'12 2'06.723 P 27.994 30.612 27.375 40.742 340.6' -> (12, 126.723, [4 sectors], pit, valid).
+    Flags ('P' pit lane, '*' cancelled) can sit anywhere after the lap number."""
+    tok = text.split()
+    if len(tok) < 2 or not tok[0].isdigit():
+        return None
+    times, pit, valid = [], False, True
+    for t in tok[1:]:
+        if t == "P":
+            pit = True
+        elif t == "*":
+            valid = False
+        elif _TIME.match(t):
+            valid &= "*" not in t
+            times.append(t.strip("*"))
+        elif _SPEED.match(t) and t is tok[-1]:
+            pass
+        else:
+            return None
+    if not times:
+        return None
+    lap_time = parse_clock(times[0])
+    secs = [parse_clock(x) for x in times[1:]]
+    return int(tok[0]), lap_time, (secs if len(secs) == 4 else None), pit, valid
+
+
+_RUNS = re.compile(r"^Runs=\d+")
+_NUM = re.compile(r"^(?:\d+(?:st|nd|rd|th)|NC|DNF|DNS|DSQ|EXC)?\s*(\d{1,3})$")
+
+
+def _column_lines(pdf_bytes: bytes) -> list[str]:
+    import pdfplumber
+    lines: list[str] = []
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        for page in pdf.pages:
+            w, h = page.width, page.height
+            for x0, x1 in ((0, w / 2), (w / 2, w)):
+                for ln in page.crop((x0, 0, x1, h)).extract_text_lines():
+                    lines.append(ln["text"].strip())
+    return lines
+
+
+def parse_analysis_pdf(pdf_bytes: bytes) -> list[Lap]:
+    """The PDF flows newspaper-style: left column top to bottom, then the right
+    column, then the next page. Each rider block is: name line, 'position number'
+    line, team line, 'Runs=...' line, tyre lines, then one line per lap."""
+    return parse_analysis_lines(_column_lines(pdf_bytes))
+
+
+def parse_analysis_lines(lines: list[str]) -> list[Lap]:
+    laps: list[Lap] = []
+    current: str | None = None
+    for i, text in enumerate(lines):
+        if _RUNS.match(text):
+            current = None
+            for back in range(1, 5):          # the number line sits 1-3 lines above
+                m = _NUM.match(lines[i - back]) if i - back >= 0 else None
+                if m:
+                    current = m.group(1)
+                    break
+            continue
+        if current is None:
+            continue
+        parsed = _parse_lap_line(text)
+        if not parsed:
+            continue
+        lap, t, secs, pit, valid = parsed
+        laps.append(Lap(number=current, lap=lap, time_s=t, sectors=secs, pit=pit, valid=valid))
+    return laps

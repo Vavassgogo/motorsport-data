@@ -1,0 +1,84 @@
+name: Build dataset
+
+on:
+  schedule:
+    # Monday and Wednesday mornings (UTC): picks up the weekend's races, then any
+    # late corrections (penalties, revised PDFs). Minutes off :00 to dodge the rush.
+    - cron: "17 6 * * 1"
+    - cron: "17 6 * * 3"
+  workflow_dispatch:
+    inputs:
+      series:
+        description: "Series ids, space separated (blank = all)"
+        required: false
+        default: ""
+      seasons:
+        description: "Seasons, space separated (blank = last 5)"
+        required: false
+        default: ""
+      refresh:
+        description: "Refetch sessions that already exist"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-dataset
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # The very first backfill is long because Jolpica is rate-limited; later runs take minutes.
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the published dataset (so existing sessions are skipped)
+        run: |
+          mkdir -p public
+          if git fetch --depth=1 origin gh-pages; then
+            git archive FETCH_HEAD | tar -x -C public
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Restore HTTP cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/http
+          key: http-${{ github.run_id }}
+          restore-keys: http-
+
+      - name: Install and test
+        run: |
+          pip install -e ".[test]"
+          pytest -q
+
+      - name: Build
+        env:
+          SERIES: ${{ inputs.series }}
+          SEASONS: ${{ inputs.seasons }}
+          REFRESH: ${{ inputs.refresh && '--refresh' || '' }}
+        run: |
+          args=""
+          [ -n "$SERIES" ] && args="$args --series $SERIES"
+          [ -n "$SEASONS" ] && args="$args --seasons $SEASONS"
+          python -m msdata.build --out public $args $REFRESH
+          touch public/.nojekyll
+
+      - name: Publish to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./public
+          publish_branch: gh-pages
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: 41898282+github-actions[bot]@users.noreply.github.com
+          commit_message: "Dataset update"

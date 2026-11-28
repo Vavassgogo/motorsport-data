@@ -1,0 +1,78 @@
+"""Polite HTTP client: per-host rate limiting, retries, on-disk cache.
+
+The cache matters twice over: it keeps Jolpica and friends well under their
+rate limits, and GitHub Actions restores it between runs so a weekly build only
+downloads what is new.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlparse
+
+USER_AGENT = "motorsport-data/0.1 (+https://github.com/Vavassgogo/motorsport-data)"
+
+# Minimum seconds between requests to the same host.
+# Jolpica: burst 4 req/s, sustained ~500 req/h for anonymous clients.
+_HOST_INTERVAL = {"api.jolpi.ca": 7.5}
+_DEFAULT_INTERVAL = 0.2
+_last_hit: dict[str, float] = {}
+
+CACHE_DIR = Path(os.environ.get("MSDATA_CACHE", ".cache/http"))
+
+
+class FetchError(RuntimeError):
+    pass
+
+
+def _cache_path(url: str) -> Path:
+    h = hashlib.sha1(url.encode()).hexdigest()
+    return CACHE_DIR / h[:2] / h
+
+
+def fetch(url: str, *, cache: bool = True, retries: int = 4, timeout: int = 60) -> bytes:
+    """GET a URL and return the body. `cache=False` for data that can still change."""
+    path = _cache_path(url)
+    if cache and path.exists():
+        return path.read_bytes()
+
+    host = urlparse(url).netloc
+    wait = _HOST_INTERVAL.get(host, _DEFAULT_INTERVAL) - (time.monotonic() - _last_hit.get(host, 0))
+    if wait > 0:
+        time.sleep(wait)
+
+    delay = 2.0
+    for attempt in range(retries + 1):
+        _last_hit[host] = time.monotonic()
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read()
+            break
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise FetchError(f"404 {url}") from e
+            if attempt == retries or e.code not in (429, 500, 502, 503, 504):
+                raise FetchError(f"HTTP {e.code} {url}") from e
+            retry_after = e.headers.get("Retry-After")
+            time.sleep(float(retry_after) if retry_after and retry_after.isdigit() else delay)
+            delay *= 2
+        except (urllib.error.URLError, TimeoutError) as e:
+            if attempt == retries:
+                raise FetchError(f"{e} {url}") from e
+            time.sleep(delay)
+            delay *= 2
+
+    if cache:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    return body
+
+
+def fetch_json(url: str, **kw) -> object:
+    return json.loads(fetch(url, **kw))

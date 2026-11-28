@@ -1,0 +1,161 @@
+"""Formula 1 via Jolpica-F1 (the Ergast successor). Free, no key.
+
+Car positions (x/y) are not stored here: the replay app streams them from
+OpenF1/FastF1 itself, because they are far too large for a static file per race.
+"""
+from __future__ import annotations
+
+import datetime as dt
+
+from ..http import fetch_json
+from ..schema import (Capabilities, Circuit, Competitor, Event, Lap, Result, SeriesInfo,
+                      SessionData, SessionRef, SessionType, Status)
+from ..util import parse_clock, slug
+from .base import Adapter
+
+BASE = "https://api.jolpi.ca/ergast/f1"
+PAGE = 100
+
+# Jolpica statuses that are clearly mechanical; anything else non-finishing and
+# not an accident is DNF_OTHER. Since 2024 Jolpica often reports only "Retired".
+_MECHANICAL = {
+    "engine", "gearbox", "transmission", "clutch", "hydraulics", "electrical", "brakes",
+    "suspension", "power unit", "power loss", "ers", "turbo", "oil leak", "water leak",
+    "fuel pressure", "fuel system", "overheating", "mechanical", "wheel", "driveshaft",
+    "exhaust", "battery", "electronics", "water pressure", "oil pressure", "radiator",
+    "throttle", "steering", "differential", "vibrations", "cooling system", "spark plugs",
+    "fuel pump", "pneumatics", "halfshaft", "technical", "undertray", "front wing",
+    "rear wing", "puncture", "tyre",
+}
+_ACCIDENT = {"accident", "collision", "collision damage", "spun off", "damage", "debris"}
+
+
+def classify_status(text: str) -> Status:
+    s = text.strip().lower()
+    if s == "finished" or s.startswith("+") or s == "lapped":
+        return Status.FINISHED
+    if s in ("disqualified", "excluded"):
+        return Status.DSQ
+    if s in ("did not start", "withdrew", "not classified dns"):
+        return Status.DNS
+    if s in ("did not qualify", "did not prequalify"):
+        return Status.DNQ
+    if s in _ACCIDENT:
+        return Status.DNF_ACCIDENT
+    if s in _MECHANICAL:
+        return Status.DNF_MECHANICAL
+    return Status.DNF_OTHER
+
+
+def _paged(path: str, key: str) -> list[dict]:
+    """Collect every race object across Jolpica's paginated responses, merging
+    the per-race lists (results/laps) that get split across pages."""
+    races: dict[tuple[str, str], dict] = {}
+    offset = 0
+    while True:
+        data = fetch_json(f"{BASE}/{path}.json?limit={PAGE}&offset={offset}")["MRData"]
+        for race in data["RaceTable"]["Races"]:
+            k = (race["season"], race["round"])
+            if k not in races:
+                races[k] = race
+            else:
+                races[k].setdefault(key, []).extend(race.get(key, []))
+        offset += PAGE
+        if offset >= int(data["total"]):
+            break
+    return list(races.values())
+
+
+class F1Adapter(Adapter):
+    info = SeriesInfo(
+        id="f1", name="Formula 1", vehicle="car",
+        source="Jolpica-F1 (api.jolpi.ca), OpenF1",
+        capabilities=Capabilities(results=True, grid=True, laps=True, positions=True),
+        first_season=2018,
+    )
+
+    def calendar(self, season: int) -> list[Event]:
+        today = dt.date.today()
+        events = []
+        for race in _paged(str(season), "Races"):
+            date = race["date"]
+            if dt.date.fromisoformat(date) >= today:
+                continue
+            c = race["Circuit"]
+            loc = c["Location"]
+            sessions = [SessionRef("race", SessionType.RACE, "Race",
+                                   f"{date}T{race.get('time', '00:00:00Z')}")]
+            if "Sprint" in race:
+                sessions.append(SessionRef("sprint", SessionType.SPRINT, "Sprint",
+                                           f"{race['Sprint']['date']}T{race['Sprint'].get('time', '')}"))
+            sessions.append(SessionRef("qualifying", SessionType.QUALIFYING, "Qualifying"))
+            rnd = int(race["round"])
+            events.append(Event(
+                id=f"{rnd:02d}-{slug(race['raceName'].replace(' Grand Prix', ''))}",
+                round=rnd, name=race["raceName"], date=date,
+                circuit=Circuit(id=c["circuitId"], name=c["circuitName"], locality=loc["locality"],
+                                country=loc["country"], lat=float(loc["lat"]), lon=float(loc["long"])),
+                sessions=sessions,
+            ))
+        return events
+
+    def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
+        rnd = event.round
+        if ref.type == SessionType.QUALIFYING:
+            return self._qualifying(season, event, ref)
+        path, key = (f"{season}/{rnd}/sprint", "SprintResults") if ref.type == SessionType.SPRINT \
+            else (f"{season}/{rnd}/results", "Results")
+        races = _paged(path, key)
+        rows = races[0][key] if races else []
+        winner_time = None
+        results = []
+        for r in rows:
+            d = r["Driver"]
+            status = classify_status(r["status"])
+            t = int(r["Time"]["millis"]) / 1000 if "Time" in r and "millis" in r["Time"] else None
+            if r["positionText"].isdigit() and winner_time is None and t is not None:
+                winner_time = t
+            gap_laps = None
+            if r["status"].startswith("+") and "Lap" in r["status"]:
+                gap_laps = int(r["status"].split()[0].lstrip("+"))
+            results.append(Result(
+                position=int(r["position"]) if r["positionText"].isdigit() else None,
+                number=r["number"],
+                competitors=[Competitor(d["driverId"], f"{d['givenName']} {d['familyName']}",
+                                        d.get("nationality"))],
+                team=r["Constructor"]["name"], constructor=r["Constructor"]["name"],
+                status=status, status_detail=r["status"],
+                grid=int(r["grid"]) or None, laps=int(r["laps"]),
+                time_s=t, gap_s=(t - winner_time) if t is not None and winner_time is not None else None,
+                gap_laps=gap_laps, points=float(r["points"]),
+            ))
+        laps: list[Lap] = []
+        if ref.type == SessionType.RACE:
+            num = {r.competitors[0].id: r.number for r in results}
+            for race in _paged(f"{season}/{rnd}/laps", "Laps"):
+                for lap in race.get("Laps", []):
+                    for t in lap["Timings"]:
+                        laps.append(Lap(number=num.get(t["driverId"], t["driverId"]), lap=int(lap["number"]),
+                                        time_s=parse_clock(t["time"]), position=int(t["position"])))
+            pits = _paged(f"{season}/{rnd}/pitstops", "PitStops")
+            pit_keys = {(num.get(p["driverId"]), int(p["lap"])) for r in pits for p in r.get("PitStops", [])}
+            for lp in laps:
+                lp.pit = (lp.number, lp.lap) in pit_keys
+        return SessionData(series="f1", season=season, event_id=event.id, session=ref,
+                           results=results, laps=laps,
+                           source_urls=[f"{BASE}/{season}/{rnd}"])
+
+    def _qualifying(self, season: int, event: Event, ref: SessionRef) -> SessionData:
+        races = _paged(f"{season}/{event.round}/qualifying", "QualifyingResults")
+        results = []
+        for q in (races[0]["QualifyingResults"] if races else []):
+            d = q["Driver"]
+            best = min((t for t in (parse_clock(q.get(k)) for k in ("Q3", "Q2", "Q1")) if t), default=None)
+            results.append(Result(
+                position=int(q["position"]), number=q["number"],
+                competitors=[Competitor(d["driverId"], f"{d['givenName']} {d['familyName']}", d.get("nationality"))],
+                team=q["Constructor"]["name"], constructor=q["Constructor"]["name"],
+                status=Status.FINISHED, time_s=best,
+            ))
+        return SessionData(series="f1", season=season, event_id=event.id, session=ref, results=results,
+                           source_urls=[f"{BASE}/{season}/{event.round}/qualifying"])
