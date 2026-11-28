@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import time
 import json
 import sys
 import traceback
@@ -31,8 +32,10 @@ def _write(path: Path, obj) -> None:
     tmp.replace(path)
 
 
-def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool) -> int:
+def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool,
+          budget_min: float | None = None) -> int:
     adapters = all_adapters()
+    deadline = time.monotonic() + budget_min * 60 if budget_min else None
     failures = 0
     index_path = out / "index.json"
     index = json.loads(index_path.read_text()) if index_path.exists() else {"series": {}}
@@ -43,6 +46,8 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
         years = seasons or list(range(max(ad.info.first_season, this_year - 4), this_year + 1))
         done_seasons = set(index["series"].get(sid, {}).get("seasons", []))
         for season in years:
+            if deadline and time.monotonic() > deadline:
+                break
             try:
                 events = ad.calendar(season)
             except Exception as e:  # noqa: BLE001 - one bad source must not stop the rest
@@ -57,6 +62,9 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                     path = out / sid / str(season) / ev.id / f"{public_id}.json"
                     if path.exists() and not refresh:
                         continue
+                    if deadline and time.monotonic() > deadline:
+                        print(f"time budget reached; stopping before {sid} {season} {ev.id}")
+                        break
                     try:
                         data = ad.session(season, ev, ref)
                     except Exception as e:  # noqa: BLE001
@@ -74,6 +82,8 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                 j.pop("_api", None)
                 for s in j.get("sessions", []):
                     s["id"] = s["id"].split("|")[0]
+                    # Lets the apps grey out sessions a time-budgeted run hasn't fetched yet.
+                    s["available"] = (out / sid / str(season) / ev.id / f"{s['id']}.json").exists()
                 cal.append(j)
             _write(out / sid / str(season) / "calendar.json", {"series": sid, "season": season, "events": cal})
             done_seasons.add(season)
@@ -91,9 +101,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--series", nargs="*", default=None, help="series ids (default: all)")
     p.add_argument("--seasons", nargs="*", type=int, default=None)
     p.add_argument("--refresh", action="store_true")
+    p.add_argument("--budget-min", type=float, default=None,
+                   help="stop fetching new sessions after this many minutes (publish what's done)")
     a = p.parse_args(argv)
     series = a.series or list(all_adapters())
-    failures = build(a.out, series, a.seasons, a.refresh)
+    failures = build(a.out, series, a.seasons, a.refresh, a.budget_min)
     print(f"done, {failures} failure(s)")
     # Partial data is still worth publishing; only fail the job if nothing worked at all.
     return 0

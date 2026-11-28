@@ -49,7 +49,7 @@ jobs:
           cache: pip
 
       - name: Restore HTTP cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .cache/http
           key: http-${{ github.run_id }}
@@ -69,8 +69,15 @@ jobs:
           args=""
           [ -n "$SERIES" ] && args="$args --series $SERIES"
           [ -n "$SEASONS" ] && args="$args --seasons $SEASONS"
-          python -m msdata.build --out public $args $REFRESH
+          python -m msdata.build --out public --budget-min 290 $args $REFRESH
           touch public/.nojekyll
+
+      - name: Save HTTP cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/http
+          key: http-${{ github.run_id }}
 
       - name: Publish to gh-pages
         uses: peaceiris/actions-gh-pages@v4
