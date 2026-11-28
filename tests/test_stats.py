@@ -49,3 +49,21 @@ def test_season_file(tmp_path):
     assert (seven["name"], seven["wins"], seven["podiums"], seven["passes_made"], seven["lap1_net"]) == ("Seven", 1, 1, 1, 0)
     nine = out["drivers"][1]
     assert nine["retirements"] == 1 and nine["passed_by"] == 1 and nine["avg_finish"] is None
+
+
+def test_recent_race_without_laps_is_refetched(tmp_path):
+    import datetime as dt
+    from types import SimpleNamespace as NS
+    from msdata.build import _missing_laps
+    from msdata.schema import SessionType
+    ad = NS(info=NS(capabilities=NS(laps=True)))
+    race = NS(type=SessionType.RACE)
+    recent = NS(date=(dt.date.today() - dt.timedelta(days=6)).isoformat())
+    old = NS(date="2020-01-01")
+    p = tmp_path / "race.json"
+    p.write_text('{"results": [1], "laps": []}')
+    assert _missing_laps(p, ad, race, recent)
+    assert not _missing_laps(p, ad, race, old)
+    assert not _missing_laps(p, ad, NS(type=SessionType.QUALIFYING), recent)
+    p.write_text('{"results": [1], "laps": [{"lap": 1}]}')
+    assert not _missing_laps(p, ad, race, recent)

@@ -35,10 +35,15 @@ def _cache_path(url: str) -> Path:
     return CACHE_DIR / h[:2] / h
 
 
+# Set by the builder while it refetches a session whose source was incomplete last
+# time: the cached copy is the incomplete one, so it must not be read (it is rewritten).
+BYPASS_CACHE_READS = False
+
+
 def fetch(url: str, *, cache: bool = True, retries: int = 4, timeout: int = 60) -> bytes:
     """GET a URL and return the body. `cache=False` for data that can still change."""
     path = _cache_path(url)
-    if cache and path.exists():
+    if cache and path.exists() and not BYPASS_CACHE_READS:
         return path.read_bytes()
 
     host = urlparse(url).netloc

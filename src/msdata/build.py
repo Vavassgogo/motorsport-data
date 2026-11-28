@@ -24,7 +24,8 @@ import traceback
 from pathlib import Path
 
 from .registry import all_adapters
-from .schema import to_json
+from . import http
+from .schema import SessionType, to_json
 from .stats import season_stats
 
 
@@ -40,6 +41,26 @@ def _version(path: Path) -> int:
         return int(json.loads(path.read_text()).get("adapter_version", 1))
     except (ValueError, OSError):
         return 0
+
+
+LAP_RETRY_DAYS = 120
+
+
+def _missing_laps(path: Path, ad, ref, ev) -> bool:
+    """A recent race saved without lap timing, from a source that publishes it:
+    the timing usually arrives a few days after the results, so fetch it again."""
+    if not path.exists() or not ad.info.capabilities.laps or ref.type != SessionType.RACE:
+        return False
+    try:
+        age = (dt.date.today() - dt.date.fromisoformat(ev.date)).days
+    except (TypeError, ValueError):
+        return False
+    if age > LAP_RETRY_DAYS:
+        return False
+    try:
+        return not json.loads(path.read_text()).get("laps")
+    except (OSError, ValueError):
+        return False
 
 
 def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool,
@@ -70,18 +91,22 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                 for ref in ev.sessions:
                     public_id = ref.id.split("|")[0]
                     path = out / sid / str(season) / ev.id / f"{public_id}.json"
-                    if path.exists() and not refresh and _version(path) >= ad.version:
+                    retry_laps = _missing_laps(path, ad, ref, ev)
+                    if path.exists() and not refresh and _version(path) >= ad.version and not retry_laps:
                         continue
                     if deadline and time.monotonic() > deadline:
                         print(f"time budget reached; stopping before {sid} {season} {ev.id}")
                         break
                     try:
+                        http.BYPASS_CACHE_READS = retry_laps
                         data = ad.session(season, ev, ref)
                     except Exception as e:  # noqa: BLE001
                         print(f"[{sid} {season} {ev.id} {public_id}] failed: {e}", file=sys.stderr)
                         traceback.print_exc(limit=2)
                         failures += 1
                         continue
+                    finally:
+                        http.BYPASS_CACHE_READS = False
                     if not data.results:
                         continue
                     data.adapter_version = ad.version
