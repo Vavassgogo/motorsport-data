@@ -67,3 +67,21 @@ def test_recent_race_without_laps_is_refetched(tmp_path):
     assert not _missing_laps(p, ad, NS(type=SessionType.QUALIFYING), recent)
     p.write_text('{"results": [1], "laps": [{"lap": 1}]}')
     assert not _missing_laps(p, ad, race, recent)
+
+
+def test_fia_document_names_and_lap_rebuild():
+    from msdata.adapters.fia_timing import candidate_urls, to_laps
+    weekends = [{"round": "23", "date": "2025-11-30", "Circuit": {"Location": {"country": "Qatar"}}},
+                {"round": "24", "date": "2025-12-07", "Circuit": {"Location": {"country": "UAE"}}}]
+    urls = candidate_urls(2025, "2025-11-30", "f2", "race", weekends)
+    assert urls[0].endswith("/2025_23_qat_f2_r2_timing_featureracesectoranalysis_v01.pdf")
+    assert candidate_urls(2025, "2025-11-29", "f3", "sprint", weekends)[0].endswith(
+        "2025_23_qat_f3_r1_timing_sprintracesectoranalysis_v01.pdf")
+    cars = {"1": {"name": "A", "laps": [(1, None, 34.0, 30.0, None, "15:15:30", False),
+                                        (2, 37.0, 34.0, 30.0, 101.0, None, False)]},
+            "2": {"name": "B", "laps": [(1, None, 34.2, 30.1, None, "15:15:31", False),
+                                        (2, 37.5, 34.0, 30.0, 101.5, None, False)]}}
+    laps = {(l.number, l.lap): l for l in to_laps(cars)}
+    assert laps[("2", 1)].elapsed_s - laps[("1", 1)].elapsed_s == 1.0
+    assert laps[("1", 2)].sectors == [37.0, 34.0, 30.0]
+    assert laps[("1", 2)].elapsed_s == laps[("1", 1)].elapsed_s + 101.0
