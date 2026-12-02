@@ -77,15 +77,17 @@ def _csv(raw: bytes) -> list[dict[str, str]]:
 
 
 class AlkamelAdapter(Adapter):
-    version = 3   # v3: single-seater driver names, rookie flag no longer a class; v2: retirements from time cards
+    version = 2   # v2: retirements detected from the time cards; lap elapsed time
 
     def __init__(self, cfg: AlkamelSeries):
         self.cfg = cfg
+        if not cfg.multiclass:
+            self.version = 3   # v3: single-seater driver names; the rookie flag is no longer a class
         self.base = f"https://{cfg.host}/"
         self.info = SeriesInfo(
             id=cfg.id, name=cfg.name, vehicle="car",
             source=f"Al Kamel Systems timing ({cfg.host})",
-            capabilities=Capabilities(results=True, grid=True, laps=True, sectors=True, classes=True),
+            capabilities=Capabilities(results=True, grid=True, laps=True, sectors=True, classes=cfg.multiclass),
             first_season=cfg.first_season,
         )
         self._events: dict[int, list[tuple[Event, dict]]] = {}
