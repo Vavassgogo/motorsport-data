@@ -220,7 +220,8 @@ class F1Adapter(Adapter):
                 for lap in race.get("Laps", []):
                     for t in lap["Timings"]:
                         laps.append(Lap(number=num.get(t["driverId"], t["driverId"]), lap=int(lap["number"]),
-                                        time_s=parse_clock(t["time"]), position=int(t["position"])))
+                                        time_s=parse_clock(t.get("time")),
+                                        position=int(t["position"]) if t.get("position") else None))
             pits = _paged(f"{season}/{rnd}/pitstops", "PitStops")
             pit_keys = {(num.get(p["driverId"]), int(p["lap"])) for r in pits for p in r.get("PitStops", [])}
             for lp in laps:

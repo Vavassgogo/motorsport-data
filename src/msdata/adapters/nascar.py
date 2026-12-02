@@ -78,7 +78,10 @@ class NascarAdapter(Adapter):
     def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
         public_id, race_id = ref.id.split("|")
         base = f"{FEED}/{season}/{self.num}/{race_id}"
-        wr = fetch_json(f"{base}/weekend-feed.json")["weekend_race"][0]
+        feed = fetch_json(f"{base}/weekend-feed.json") or {}
+        if not feed.get("weekend_race"):
+            return self._from_lap_feed(season, event, ref, public_id, base)
+        wr = feed["weekend_race"][0]
         results = []
         for r in sorted(wr["results"], key=lambda x: x["finishing_position"] or 999):
             if not r["finishing_position"]:       # entered but failed to qualify
@@ -106,3 +109,29 @@ class NascarAdapter(Adapter):
                            session=SessionRef(public_id, ref.type, ref.name, ref.start_utc),
                            results=results, laps=laps, source_urls=[f"{base}/weekend-feed.json"],
                            notes=["NASCAR classifies every starter; retired cars keep their finishing position."])
+
+    def _from_lap_feed(self, season: int, event: Event, ref: SessionRef, public_id: str, base: str) -> SessionData:
+        """Some races have an empty results feed but a full lap feed (2024 Martinsville,
+        O'Reilly): the final running order and laps completed give the classification."""
+        cars = fetch_json(f"{base}/lap-times.json")["laps"]
+        leader = next((c for c in cars if c.get("RunningPos") == 1), None)
+        most = len([x for x in leader["Laps"] if x["Lap"] > 0]) if leader else 0
+        results, laps = [], []
+        for c in sorted(cars, key=lambda c: c.get("RunningPos") or 999):
+            done = [x for x in c["Laps"] if x["Lap"] > 0]
+            if not c.get("RunningPos"):
+                continue
+            results.append(Result(
+                position=c["RunningPos"], number=c["Number"],
+                competitors=[Competitor(str(c.get("NASCARDriverID") or c["FullName"]),
+                                        c["FullName"].replace("*", "").strip())],
+                team=None, constructor=c.get("Manufacturer"),
+                status=Status.FINISHED if len(done) >= most else Status.DNF_OTHER, laps=len(done),
+            ))
+            laps += [Lap(number=c["Number"], lap=x["Lap"], time_s=x["LapTime"], position=x.get("RunningPos"))
+                     for x in done]
+        return SessionData(series=self.series_id, season=season, event_id=event.id,
+                           session=SessionRef(public_id, ref.type, ref.name, ref.start_utc),
+                           results=results, laps=laps, source_urls=[f"{base}/lap-times.json"],
+                           notes=["NASCAR's results feed is empty for this race: the classification is the "
+                                  "final running order from its lap feed. Teams and points aren't included."])
