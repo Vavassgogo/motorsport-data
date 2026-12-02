@@ -122,3 +122,11 @@ def test_fallback_guard_only_applies_to_fallback_adapters():
     assert not fallback_only(Plain(), 2026)   # F1, MotoGP, ...: never skipped
     fb = Fb()
     assert fallback_only(fb, 2025) and not fallback_only(fb, 2026) and not fallback_only(fb, 2024)
+
+
+def test_cache_keeps_documents_and_past_seasons_only():
+    from msdata.http import is_stable
+    assert is_stable("https://resources.motogp.com/files/results/2026/VAL/MotoGP/RAC/Analysis.pdf", 2026)
+    assert is_stable("https://api.jolpi.ca/ergast/f1/2019/5/laps.json?limit=2000", 2026)
+    assert not is_stable("https://api.jolpi.ca/ergast/f1/2026.json?limit=100", 2026)
+    assert not is_stable("https://api.motogp.pulselive.com/motogp/v1/results/events?seasonUuid=abc", 2026)

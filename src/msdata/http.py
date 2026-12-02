@@ -40,11 +40,29 @@ def _cache_path(url: str) -> Path:
 BYPASS_CACHE_READS = False
 
 
+# Listings for the current season (calendars, standings pages, result indexes) change
+# as the season runs; documents (PDF, CSV) and anything naming a past season don't.
+LISTING_MAX_AGE_S = 20 * 3600
+
+
+def is_stable(url: str, this_year: int | None = None) -> bool:
+    """True when a cached copy of this URL can be kept for good."""
+    import datetime as dt
+    import re
+    this_year = this_year or dt.date.today().year
+    low = url.lower().split("?")[0]
+    if low.endswith((".pdf", ".csv")):
+        return True
+    years = [int(y) for y in re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", url)]
+    return bool(years) and max(years) < this_year
+
+
 def fetch(url: str, *, cache: bool = True, retries: int = 4, timeout: int = 60) -> bytes:
     """GET a URL and return the body. `cache=False` for data that can still change."""
     path = _cache_path(url)
     if cache and path.exists() and not BYPASS_CACHE_READS:
-        return path.read_bytes()
+        if is_stable(url) or time.time() - path.stat().st_mtime < LISTING_MAX_AGE_S:
+            return path.read_bytes()
 
     host = urlparse(url).netloc
     wait = _HOST_INTERVAL.get(host, _DEFAULT_INTERVAL) - (time.monotonic() - _last_hit.get(host, 0))
