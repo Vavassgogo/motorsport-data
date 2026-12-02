@@ -163,3 +163,18 @@ def test_alkamel_hour_folders_both_styles():
     files = ["R/a/b/c/202510101430_Race/Hour 3/03_Classification_Race.CSV",
              "R/a/b/c/202510101430_Race/Hour 4/03_Classification_Race.CSV"]
     assert "Hour 4" in ad._pick(files, "03_classification_")
+
+
+def test_indexed_urls_match_country_and_nearby_round_only():
+    from msdata.adapters.fia_timing import indexed_urls
+    weekends = [{"round": "4", "date": "2022-04-24", "Circuit": {"Location": {"country": "Italy"}}},
+                {"round": "16", "date": "2022-09-11", "Circuit": {"Location": {"country": "Italy"}}}]
+    doc = lambda rnd, race, kind, d="sectoranalysis": {"url": f"u{rnd}{race}{d}", "round": rnd, "cc": "ita",
+                                                      "race": race, "kind": kind, "doc": d, "version": (1, 0)}
+    docs = [doc(4, 2, "feature"), doc(4, 2, "feature", "historychart"), doc(4, 1, "sprint", "historychart")]
+    # Imola: the sector analysis before the history chart
+    assert indexed_urls(docs, 2022, "2022-04-24", "race", weekends) == [
+        ("u42sectoranalysis", "sectoranalysis"), ("u42historychart", "historychart")]
+    assert indexed_urls(docs, 2022, "2022-04-23", "sprint", weekends) == [("u41historychart", "historychart")]
+    # Monza has no documents: Imola's must not stand in for them
+    assert indexed_urls(docs, 2022, "2022-09-11", "race", weekends) == []

@@ -61,6 +61,71 @@ def candidate_urls(season: int, event_date: str, series: str, session_id: str,
     return out
 
 
+EVENT_PAGES = {"f2": ("formula-2-championship", "fia-formula-2"),
+               "f3": ("fia-formula-3-championship", "fia-formula-3")}
+_DOC = re.compile(r"(\d{4})_(\d{2})_([a-z]{3})_(f[23])_r(\d)_timing_(sprint|feature)race"
+                  r"(sectoranalysis|historychart)_v(\d+)(?:_(\d+))?\.pdf$")
+
+
+def document_index(series: str, season: int) -> list[dict]:
+    """Every race timing document the FIA's event pages link to for one season.
+
+    The file names follow the Formula 1 calendar as first published (2023 kept the
+    cancelled Imola and China rounds in its numbering), so they can't be guessed
+    reliably; the event pages list the real ones."""
+    ch, name = EVENT_PAGES[series]
+    root = "https://www.fia.com"
+    events: set[str] = set()
+    for suffix in ("", "-0"):
+        try:
+            html = fetch(f"{root}/events/{ch}/season-{season}/{name}{suffix}").decode("utf-8", "ignore")
+        except FetchError:
+            continue
+        events |= set(re.findall(rf"/events/{ch}/season-{season}/[a-z0-9-]+", html))
+    docs: dict[str, dict] = {}
+    for ev in sorted(events):
+        for sub in ("", "/eventtiming-information"):
+            try:
+                html = fetch(root + ev + sub).decode("utf-8", "ignore")
+            except FetchError:
+                continue
+            for href in re.findall(r'href="([^"]+\.pdf)"', html):
+                m = _DOC.search(href)
+                if not m or int(m.group(1)) != season or m.group(4) != series:
+                    continue
+                url = href if href.startswith("http") else root + href
+                docs[url] = {"url": url, "round": int(m.group(2)), "cc": m.group(3), "race": int(m.group(5)),
+                             "kind": m.group(6), "doc": m.group(7),
+                             "version": (int(m.group(8)), int(m.group(9) or 0))}
+    return list(docs.values())
+
+
+def indexed_urls(docs: list[dict], season: int, event_date: str, session_id: str,
+                 weekends: list[dict]) -> list[tuple[str, str]]:
+    """(url, 'sectoranalysis' | 'historychart') for one race, from the document index:
+    same country as the supporting F1 weekend, round number within two of it (the
+    documents' numbering drifts with cancelled rounds), sector analysis first."""
+    try:
+        day = dt.date.fromisoformat(event_date)
+    except ValueError:
+        return []
+    near = [r for r in weekends if abs((dt.date.fromisoformat(r["date"]) - day).days) <= 3]
+    if not near:
+        return []
+    r = min(near, key=lambda r: abs((dt.date.fromisoformat(r["date"]) - day).days))
+    ccs = COUNTRY.get(r["Circuit"]["Location"]["country"], [r["Circuit"]["Location"]["country"][:3].lower()])
+    f1_round = int(r["round"])
+    kind, race = ("sprint", 1) if session_id == "sprint" else ("feature", 2)
+    hits = [d for d in docs if d["cc"] in ccs and d["kind"] == kind and d["race"] == race
+            and abs(d["round"] - f1_round) <= 2]
+    if not hits:
+        return []
+    best_round = min({d["round"] for d in hits}, key=lambda n: abs(n - f1_round))
+    hits = [d for d in hits if d["round"] == best_round]
+    hits.sort(key=lambda d: (d["doc"] != "sectoranalysis", tuple(-v for v in d["version"])))
+    return [(d["url"], d["doc"]) for d in hits]
+
+
 def _split_halves(page) -> list[str]:
     """The analysis prints two drivers side by side: read each half as its own text."""
     mid = page.width / 2
@@ -109,6 +174,58 @@ def parse_sector_analysis(pdf_bytes: bytes) -> dict[str, dict]:
     return cars
 
 
+_LAPTIME = re.compile(r"^(?:\d+:)?\d{1,2}\.\d{3}$")
+
+
+def parse_history_chart(pdf_bytes: bytes) -> dict[str, dict[int, tuple[float, bool]]]:
+    """car number -> {lap: (lap time, pitted on that lap)} from a "Race History Chart".
+
+    The chart prints five laps side by side ("LAP n  GAP  TIME"); each row of a column
+    is "car [gap | PIT | n LAP(S)] lap-time", the leader without a gap. Words are
+    placed into columns by their x position under each "LAP n" header."""
+    import pdfplumber
+    cars: dict[str, dict[int, tuple[float, bool]]] = {}
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        for page in pdf.pages:
+            words = page.extract_words()
+            heads = [(w, words[k + 1]) for k, w in enumerate(words[:-1])
+                     if w["text"] == "LAP" and words[k + 1]["text"].isdigit()
+                     and abs(words[k + 1]["top"] - w["top"]) < 2]
+            rows = sorted({round(h["top"]) for h, _ in heads})
+            for ri, top in enumerate(rows):
+                bottom = rows[ri + 1] if ri + 1 < len(rows) else page.height
+                cols = sorted(((h["x0"], int(n["text"])) for h, n in heads if round(h["top"]) == top))
+                for ci, (x0, lap) in enumerate(cols):
+                    x1 = cols[ci + 1][0] if ci + 1 < len(cols) else page.width
+                    cell = [w for w in words if top + 4 < w["top"] < bottom - 2 and x0 - 4 <= w["x0"] < x1 - 4]
+                    lines: dict[int, list] = {}
+                    for w in cell:
+                        lines.setdefault(round(w["top"]), []).append(w)
+                    for ln in lines.values():
+                        toks = [w["text"] for w in sorted(ln, key=lambda w: w["x0"])]
+                        if len(toks) < 2 or not toks[0].isdigit() or not _LAPTIME.match(toks[-1]):
+                            continue
+                        t = parse_clock(toks[-1])
+                        if t:
+                            cars.setdefault(toks[0], {})[lap] = (t, "PIT" in toks[1:-1])
+    return cars
+
+
+def laps_from_history(cars: dict[str, dict[int, tuple[float, bool]]]) -> list[Lap]:
+    """Lap 1 runs from the start, so race time is the sum of lap times."""
+    out: list[Lap] = []
+    for num, laps in cars.items():
+        elapsed = 0.0
+        for lap in sorted(laps):
+            if lap != (out[-1].lap + 1 if out and out[-1].number == num else 1):
+                break   # a gap in the chart: stop rather than misplace later laps
+            t, pit = laps[lap]
+            elapsed += t
+            out.append(Lap(number=num, lap=lap, time_s=round(t, 3), sectors=None, pit=pit,
+                           elapsed_s=round(elapsed, 3)))
+    return out
+
+
 def to_laps(cars: dict[str, dict]) -> list[Lap]:
     """Rebuild race time from lap 1's crossing clock and the lap times after it."""
     def secs_of(clock: str) -> float:
@@ -154,8 +271,9 @@ class FiaTimingAdapter(Adapter):
         self.info = base.info
         self.info.capabilities.laps = True
         self.info.capabilities.sectors = True
-        self.version = base.version + 2   # +2: lap-1 clocks like "9:9:05"
+        self.version = base.version + 3   # +3: documents found from the FIA event pages; history charts
         self._weekends: dict[int, list[dict]] = {}
+        self._docs: dict[int, list[dict]] = {}
 
     def calendar(self, season: int) -> list[Event]:
         return self.base.calendar(season)
@@ -170,23 +288,37 @@ class FiaTimingAdapter(Adapter):
         try:
             if season not in self._weekends:
                 self._weekends[season] = _f1_weekends(season)
-            for url in candidate_urls(season, event.date, self.series, ref.id, self._weekends[season]):
+            if season not in self._docs:
+                try:
+                    self._docs[season] = document_index(self.series, season)
+                except Exception as e:  # noqa: BLE001 - the guessed names still work
+                    print(f"[{self.series} {season}] FIA event pages unavailable: {e}")
+                    self._docs[season] = []
+            urls = indexed_urls(self._docs[season], season, event.date, ref.id, self._weekends[season])
+            guessed = candidate_urls(season, event.date, self.series, ref.id, self._weekends[season])
+            urls += [(u, "sectoranalysis") for u in guessed if u not in {x for x, _ in urls}]
+            urls += [(u.replace("sectoranalysis", "historychart"), "historychart") for u in guessed]
+            known = {r.number for r in data.results}
+            for url, doc in urls:
                 try:
                     pdf = fetch(url)
                 except FetchError:
                     continue
                 if not pdf.startswith(b"%PDF"):
                     continue
-                cars = parse_sector_analysis(pdf)
-                known = {r.number for r in data.results}
-                laps = [lp for lp in to_laps(cars) if lp.number in known]
-                if laps:
-                    data.laps, data.sector_count = laps, 3
+                if doc == "sectoranalysis":
+                    laps = [lp for lp in to_laps(parse_sector_analysis(pdf)) if lp.number in known]
+                    note = ("Laps from the FIA sector analysis. Lap 1 is rebuilt from crossing times "
+                            "to the nearest second; the race start is estimated.")
+                else:
+                    laps = [lp for lp in laps_from_history(parse_history_chart(pdf)) if lp.number in known]
+                    note = "Laps from the FIA race history chart (lap times only, no sectors)."
+                # A document from the wrong race would share few car numbers with the results.
+                if laps and len({lp.number for lp in laps}) >= 0.5 * len(known):
+                    data.laps, data.sector_count = laps, (3 if doc == "sectoranalysis" else None)
                     data.source_urls = list(data.source_urls or []) + [url]
-                    data.notes = list(data.notes or []) + [
-                        "Laps from the FIA sector analysis. Lap 1 is rebuilt from crossing times "
-                        "to the nearest second; the race start is estimated."]
-                break
+                    data.notes = list(data.notes or []) + [note]
+                    break
         except Exception as e:  # noqa: BLE001 - results stand on their own
             print(f"[{self.series} {season} {event.id}] FIA timing unavailable: {e}")
         return data
