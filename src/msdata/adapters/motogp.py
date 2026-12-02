@@ -41,7 +41,7 @@ def _status(api_status: str, position) -> Status:
 
 class MotoGPAdapter(Adapter):
     publishes_schedule = True
-    version = 2   # 2: 2022-2024 analysis PDF layout
+    version = 3   # 3: off-centre columns and standalone '1st 35' headings (2022); 2: 2022-2024 layout
     def __init__(self, series_id: str):
         self.series_id = series_id
         self.info = SeriesInfo(
@@ -231,13 +231,37 @@ _NUM = re.compile(r"^(?:\d+(?:st|nd|rd|th)|NC|DNF|DNS|DSQ|EXC)?\s*(\d{1,3})(?:\s
 _NUM_IN = re.compile(r"(?:^|\s)(?:\d+(?:st|nd|rd|th)|NC|DNF|DNS|DSQ|EXC)\s+(\d{1,3})\s+[^\W\d]")
 
 
-def _column_lines(pdf_bytes: bytes) -> list[str]:
+# 2022 Moto2/Moto3/MotoE sheets: "1st 35" on a line of its own under the rider's name.
+_NUM_ALONE = re.compile(r"^(?:\d+(?:st|nd|rd|th)|NC|DNF|DNS|DSQ|EXC)\s+(\d{1,3})$")
+
+
+def _split_x(page) -> float:
+    """Where the right-hand column starts: the second "Lap Lap Time" header. Some
+    sheets put it well off the page centre, which cut riders' rows in two."""
+    w = page.width
+    try:
+        words = page.extract_words()
+    except Exception:  # noqa: BLE001
+        return w / 2
+    rows: dict[int, list[float]] = {}
+    for x in words:
+        if x["text"] == "Lap":
+            rows.setdefault(round(x["top"]), []).append(x["x0"])
+    for xs in rows.values():
+        xs.sort()
+        if len(xs) >= 4:            # "Lap Lap Time ... Lap Lap Time"
+            return xs[2] - 2
+    return w / 2
+
+
+def _column_lines(pdf_bytes: bytes, by_header: bool = False) -> list[str]:
     import pdfplumber
     lines: list[str] = []
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         for page in pdf.pages:
             w, h = page.width, page.height
-            for x0, x1 in ((0, w / 2), (w / 2, w)):
+            mid = _split_x(page) if by_header else w / 2
+            for x0, x1 in ((0, mid), (mid, w)):
                 for ln in page.crop((x0, 0, x1, h)).extract_text_lines():
                     lines.append(ln["text"].strip())
     return lines
@@ -247,7 +271,11 @@ def parse_analysis_pdf(pdf_bytes: bytes) -> list[Lap]:
     """The PDF flows newspaper-style: left column top to bottom, then the right
     column, then the next page. Each rider block is: name line, 'position number'
     line, team line, 'Runs=...' line, tyre lines, then one line per lap."""
-    return parse_analysis_lines(_column_lines(pdf_bytes))
+    # Most sheets split at the page centre; some (2022 Moto2/Moto3/MotoE) don't. Read
+    # both ways and keep the reading that recovers more laps.
+    centre = parse_analysis_lines(_column_lines(pdf_bytes))
+    header = parse_analysis_lines(_column_lines(pdf_bytes, by_header=True))
+    return header if len(header) > len(centre) else centre
 
 
 def parse_analysis_lines(lines: list[str]) -> list[Lap]:
@@ -255,7 +283,7 @@ def parse_analysis_lines(lines: list[str]) -> list[Lap]:
     current: str | None = None
     for i, text in enumerate(lines):
         # 2022-2024 layout: "1st 23 Enea BASTIANINI DUCATI" heads each rider's block.
-        head = _NUM_IN.search(text)
+        head = _NUM_IN.search(text) or _NUM_ALONE.match(text)
         if head and not _parse_lap_line(text):
             current = head.group(1)
             continue
