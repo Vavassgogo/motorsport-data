@@ -2,8 +2,8 @@
 
 Built from what the classification does give for every car: its grid slot, the
 laps it completed and its finishing time. Each car is run at a steady pace from
-its grid slot to its real finishing time, so the start order and the finish
-(order and gaps) are real; everything in between is interpolated, and passes
+its grid slot to its real finishing time: the field ends the opening lap in grid
+order and the finish (order and gaps) is real; everything in between is interpolated, and passes
 are not shown at their real laps. Sessions built this way are marked
 `approximate` and never count as lap timing.
 """
@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from .schema import Lap
 
-GRID_SLOT_S = 0.3        # time between grid slots as the field crosses the line at the start
+LAP1_SPREAD_S = 0.8      # gap between consecutive grid slots as the field ends the opening lap
 LAPPED_GAP_S = 4.0       # a lapped car takes the flag this long after the winner, then 1.5 s apart
 NOTE = ("Approximate replay: built from the starting grid, laps completed and finishing times in the "
         "race classification. The start and the finish are real; positions in between are interpolated "
@@ -41,7 +41,7 @@ def synthesize(entries: list[Entry]) -> list[Lap]:
     for e in sorted(entries, key=lambda e: (-(e.laps or 0), e.time_s or 1e12)):
         if e.laps <= 0:
             continue
-        offset = ((e.grid or last_slot + 1) - 1) * GRID_SLOT_S
+        offset = ((e.grid or last_slot + 1) - 1) * LAP1_SPREAD_S
         if e.time_s:
             total = e.time_s
         elif e.laps < full and e in _classified_lapped(entries, full):
@@ -54,8 +54,9 @@ def synthesize(entries: list[Entry]) -> list[Lap]:
     for number, (n, total, offset) in plan.items():
         prev = 0.0
         for k in range(1, n + 1):
-            # steady pace, with the grid stagger fading out over the race
-            elapsed = total * k / n + offset * (1 - k / n) if n > 1 else total
+            # steady pace; the field ends lap 1 in grid order, and that spread fades
+            # out evenly so the last lap ends on the real finishing time
+            elapsed = total * k / n + offset * (n - k) / (n - 1) if n > 1 else total
             laps.append(Lap(number=number, lap=k, time_s=round(elapsed - prev, 3), elapsed_s=round(elapsed, 3)))
             prev = elapsed
     for k in {lp.lap for lp in laps}:
