@@ -66,7 +66,58 @@ def _paged(path: str, key: str) -> list[dict]:
     return list(races.values())
 
 
+OPENF1 = "https://api.openf1.org/v1"
+
+
+def openf1_laps(season: int, date: str, session_name: str) -> list[Lap]:
+    """Every lap of one session from OpenF1 (2023 onwards), for sessions Jolpica has no
+    laps for (sprints). Race time runs from the first car's lap-1 start; a lap is the
+    in-lap (pit) when the next one is an out-lap; positions follow race time."""
+    try:
+        sessions = fetch_json(f"{OPENF1}/sessions?year={season}&session_name={session_name}")
+    except Exception:  # noqa: BLE001 - laps are extra
+        return []
+    try:
+        day = dt.date.fromisoformat(date)
+    except (TypeError, ValueError):
+        return []
+    match = [x for x in sessions if abs((dt.date.fromisoformat(x["date_start"][:10]) - day).days) <= 2]
+    if not match:
+        return []
+    rows = fetch_json(f"{OPENF1}/laps?session_key={match[0]['session_key']}")
+    ts = lambda x: dt.datetime.fromisoformat(x).timestamp()
+    starts = [ts(r["date_start"]) for r in rows if r["lap_number"] == 1 and r.get("date_start")]
+    if not starts:
+        return []
+    t0 = min(starts)
+    by_car: dict[int, dict[int, dict]] = {}
+    for r in rows:
+        by_car.setdefault(r["driver_number"], {})[r["lap_number"]] = r
+    laps: list[Lap] = []
+    for car, ls in by_car.items():
+        for n in sorted(ls):
+            r = ls[n]
+            if not r.get("date_start") or not r.get("lap_duration"):
+                break   # no timing (retired, or a red flag): stop this car here
+            end = ts(r["date_start"]) + r["lap_duration"]
+            secs = [r.get(f"duration_sector_{k}") for k in (1, 2, 3)]
+            laps.append(Lap(number=str(car), lap=n, time_s=round(r["lap_duration"], 3),
+                            sectors=secs if all(x is not None for x in secs) else None,
+                            pit=bool(ls.get(n + 1, {}).get("is_pit_out_lap")),
+                            elapsed_s=round(end - t0, 3)))
+    for n in {lp.lap for lp in laps}:
+        same = sorted((lp for lp in laps if lp.lap == n), key=lambda lp: lp.elapsed_s)
+        for k, lp in enumerate(same, start=1):
+            lp.position = k
+    return laps
+
+
+def num_of(results: list[Result]) -> set[str]:
+    return {r.number for r in results}
+
+
 class F1Adapter(Adapter):
+    version = 2   # 2: sprint laps from OpenF1
     publishes_schedule = True
     full_history = True   # every season from first_season, not only the last five
     info = SeriesInfo(
@@ -156,9 +207,14 @@ class F1Adapter(Adapter):
             pit_keys = {(num.get(p["driverId"]), int(p["lap"])) for r in pits for p in r.get("PitStops", [])}
             for lp in laps:
                 lp.pit = (lp.number, lp.lap) in pit_keys
+        urls = [f"{BASE}/{season}/{rnd}"]
+        if ref.type == SessionType.SPRINT and season >= 2023:
+            laps = [lp for lp in openf1_laps(season, event.date, "Sprint") if lp.number in num_of(results)]
+            if laps:
+                urls.append(f"{OPENF1}/laps")
         return SessionData(series="f1", season=season, event_id=event.id, session=ref,
-                           results=results, laps=laps,
-                           source_urls=[f"{BASE}/{season}/{rnd}"])
+                           results=results, laps=laps, sector_count=3 if any(lp.sectors for lp in laps) else None,
+                           source_urls=urls)
 
     def _qualifying(self, season: int, event: Event, ref: SessionRef) -> SessionData:
         races = _paged(f"{season}/{event.round}/qualifying", "QualifyingResults")
