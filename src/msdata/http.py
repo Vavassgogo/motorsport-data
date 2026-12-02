@@ -19,7 +19,7 @@ USER_AGENT = "motorsport-data/0.1 (+https://github.com/Vavassgogo/motorsport-dat
 
 # Minimum seconds between requests to the same host.
 # Jolpica: burst 4 req/s, sustained ~500 req/h for anonymous clients.
-_HOST_INTERVAL = {"api.jolpi.ca": 7.5, "en.wikipedia.org": 1.0, "www.fia.com": 2.0, "api.fia.com": 2.0}
+_HOST_INTERVAL = {"api.jolpi.ca": 7.5, "en.wikipedia.org": 1.0, "www.fia.com": 2.0, "api.fia.com": 2.0, "formel3guide.com": 1.0}
 _DEFAULT_INTERVAL = 0.2
 _last_hit: dict[str, float] = {}
 

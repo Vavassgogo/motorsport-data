@@ -63,7 +63,8 @@ def candidate_urls(season: int, event_date: str, series: str, session_id: str,
 
 EVENT_PAGES = {"f2": ("formula-2-championship", "fia-formula-2"),
                "f3": ("fia-formula-3-championship", "fia-formula-3")}
-_DOC = re.compile(r"(\d{4})_(\d{2})_([a-z]{3})_(f[23])_r(\d)_timing_(sprint|feature)race"
+# "featurerace1..." / "featurerace2..." on weekends with two feature races (Baku 2026).
+_DOC = re.compile(r"(\d{4})_(\d{2})_([a-z]{3})_(f[23])_r(\d)_timing_(sprint|feature)race\d?"
                   r"(sectoranalysis|historychart)_v(\d+)(?:_(\d+))?\.pdf$")
 
 
@@ -76,7 +77,7 @@ def document_index(series: str, season: int) -> list[dict]:
     ch, name = EVENT_PAGES[series]
     root = "https://www.fia.com"
     events: set[str] = set()
-    for suffix in ("", "-0"):
+    for suffix in ("", "-0", "-1", "-2"):     # the season listing's address varies by year
         try:
             html = fetch(f"{root}/events/{ch}/season-{season}/{name}{suffix}").decode("utf-8", "ignore")
         except FetchError:
@@ -115,7 +116,8 @@ def indexed_urls(docs: list[dict], season: int, event_date: str, session_id: str
     r = min(near, key=lambda r: abs((dt.date.fromisoformat(r["date"]) - day).days))
     ccs = COUNTRY.get(r["Circuit"]["Location"]["country"], [r["Circuit"]["Location"]["country"][:3].lower()])
     f1_round = int(r["round"])
-    kind, race = ("sprint", 1) if session_id == "sprint" else ("feature", 2)
+    # r1 sprint, r2 feature (or the first of two), r3 the second feature race
+    kind, race = ("sprint", 1) if session_id == "sprint" else ("feature", 3 if session_id == "race3" else 2)
     hits = [d for d in docs if d["cc"] in ccs and d["kind"] == kind and d["race"] == race
             and abs(d["round"] - f1_round) <= 2]
     if not hits:
@@ -124,6 +126,57 @@ def indexed_urls(docs: list[dict], season: int, event_date: str, session_id: str
     hits = [d for d in hits if d["round"] == best_round]
     hits.sort(key=lambda d: (d["doc"] != "sectoranalysis", tuple(-v for v in d["version"])))
     return [(d["url"], d["doc"]) for d in hits]
+
+
+F3GUIDE = "https://formel3guide.com"
+
+
+def f3guide_charts(season: int, event_date: str) -> list[str]:
+    """Race history charts for the FIA F3 round ending on `event_date`, from the
+    formel3guide.com results archive (it keeps the FIA's own timing sheets for every
+    round, including those the FIA has since removed). Its event pages are named
+    dd-mm-yyyy-venue.html; the charts are the "-rt1.pdf", "-rt2.pdf" ... files."""
+    try:
+        day = dt.date.fromisoformat(event_date)
+    except ValueError:
+        return []
+    get = lambda path: fetch(F3GUIDE + path).decode("utf-8", "ignore")
+    season_pages = [f"/{season}.html"]                      # the running season
+    try:
+        home = get("/")
+        for archive in set(re.findall(r'href="(/\d{4}-\d{4}\.html)"', home)):
+            season_pages += re.findall(rf'href="(/[^"]*/saison-{season}\.html)"', get(archive))
+    except FetchError:
+        pass
+    stamps = {(day + dt.timedelta(days=k)).strftime("%d-%m-%Y") for k in (-1, 0, 1)}
+    charts: list[str] = []
+    for sp in season_pages:
+        try:
+            html = get(sp)
+        except FetchError:
+            continue
+        for link in sorted(set(re.findall(r'href="([^"]+\.html)"', html))):
+            if not any(re.search(rf"(?:^|[/-]){st}-", link) for st in stamps):
+                continue
+            try:
+                page = get(link)
+            except FetchError:
+                continue
+            for href in sorted(set(re.findall(r'href="([^"]+-rt\d\.pdf)"', page, re.I))):
+                url = href if href.startswith("http") else F3GUIDE + href
+                if url not in charts:
+                    charts.append(url)
+        if charts:
+            break
+    return charts
+
+
+def chart_leader(laps: list[Lap]) -> str | None:
+    """Car leading at the end: most laps, then least race time."""
+    if not laps:
+        return None
+    last = max(lp.lap for lp in laps)
+    return min((lp for lp in laps if lp.lap == last), key=lambda lp: lp.elapsed_s or 1e12).number
 
 
 def _split_halves(page) -> list[str]:
@@ -336,9 +389,10 @@ class FiaTimingAdapter(Adapter):
         self.info = base.info
         self.info.capabilities.laps = True
         self.info.capabilities.sectors = True
-        self.version = base.version + 3   # +3: documents found from the FIA event pages; history charts
+        self.version = base.version + 4   # +4: formel3guide charts, two-feature weekends; +3: FIA event pages
         self._weekends: dict[int, list[dict]] = {}
         self._docs: dict[int, list[dict]] = {}
+        self._f3guide: dict[tuple[int, str], list[str]] = {}
 
     def calendar(self, season: int) -> list[Event]:
         return self.base.calendar(season)
@@ -384,6 +438,47 @@ class FiaTimingAdapter(Adapter):
                     data.source_urls = list(data.source_urls or []) + [url]
                     data.notes = list(data.notes or []) + [note]
                     break
+            if not data.laps and self.series == "f3":
+                self._from_f3guide(season, event, ref, data, known)
         except Exception as e:  # noqa: BLE001 - results stand on their own
             print(f"[{self.series} {season} {event.id}] FIA timing unavailable: {e}")
         return data
+
+    def _from_f3guide(self, season: int, event: Event, ref: SessionRef, data: SessionData, known: set[str]) -> None:
+        """The same FIA history charts, kept by formel3guide.com. Several series can race
+        on one weekend and a round can hold three races, so a chart is only used when
+        it is an FIA Formula 3 sheet, most of its cars are in the results, and the car
+        leading at the end is the race winner."""
+        import pdfplumber
+        key = (season, event.id)
+        if key not in self._f3guide:
+            self._f3guide[key] = f3guide_charts(season, event.date)
+        winner = next((r.number for r in data.results if r.position == 1), None)
+        # The sheet's own title names the race; a penalty can take the win from the car
+        # that led at the flag, so the title is the fallback for the leader check.
+        title = {"sprint": "Sprint Race History", "race": "Feature Race History", "race2": "Feature Race 1 History",
+                 "race3": "Feature Race 2 History"}.get(ref.id.split("|")[0])
+        found = []
+        for url in self._f3guide[key]:
+            try:
+                pdf = fetch(url)
+            except FetchError:
+                continue
+            if not pdf.startswith(b"%PDF"):
+                continue
+            with pdfplumber.open(io.BytesIO(pdf)) as doc:
+                first = doc.pages[0].extract_text() or ""
+            if "History Chart" not in first or "FORMULA 3" not in first.upper():
+                continue
+            laps = [lp for lp in laps_from_history(parse_history_chart(pdf)) if lp.number in known]
+            if not laps or len({lp.number for lp in laps}) < 0.5 * len(known):
+                continue
+            by_leader, by_title = chart_leader(laps) == winner, bool(title) and title in first
+            if by_leader or by_title:
+                found.append((not by_leader, url, laps))
+        for _, url, laps in sorted(found, key=lambda x: x[0])[:1]:
+            data.laps, data.sector_count = laps, None
+            data.source_urls = list(data.source_urls or []) + [url]
+            data.notes = list(data.notes or []) + [
+                "Laps from the FIA race history chart, as archived by formel3guide.com (lap times only)."]
+            return

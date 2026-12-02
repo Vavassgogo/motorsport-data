@@ -178,3 +178,20 @@ def test_indexed_urls_match_country_and_nearby_round_only():
     assert indexed_urls(docs, 2022, "2022-04-23", "sprint", weekends) == [("u41historychart", "historychart")]
     # Monza has no documents: Imola's must not stand in for them
     assert indexed_urls(docs, 2022, "2022-09-11", "race", weekends) == []
+
+
+def test_chart_leader_is_most_laps_then_least_time():
+    from msdata.adapters.fia_timing import chart_leader
+    from msdata.schema import Lap
+    laps = [Lap(number="1", lap=1, time_s=90, elapsed_s=90), Lap(number="1", lap=2, time_s=90, elapsed_s=180),
+            Lap(number="7", lap=1, time_s=89, elapsed_s=89), Lap(number="7", lap=2, time_s=92, elapsed_s=181),
+            Lap(number="9", lap=1, time_s=80, elapsed_s=80)]
+    assert chart_leader(laps) == "1"       # car 9 was quickest but stopped after a lap
+    assert chart_leader([]) is None
+
+
+def test_two_feature_race_documents_are_indexed():
+    from msdata.adapters.fia_timing import _DOC
+    m = _DOC.search("/sites/default/files/2026_15_aze_f2_r3_timing_featurerace2sectoranalysis_v01.pdf")
+    assert m and m.group(5) == "3" and m.group(6) == "feature" and m.group(7) == "sectoranalysis"
+    assert _DOC.search("2026_15_aze_f2_r1_timing_sprintracehistorychart_v01.pdf")
