@@ -112,12 +112,30 @@ def openf1_laps(season: int, date: str, session_name: str) -> list[Lap]:
     return laps
 
 
+def fia_sprint_laps(season: int, event: Event) -> tuple[list[Lap], str | None]:
+    """2022 sprints, before OpenF1: the FIA's sprint history chart (lap times only)."""
+    from ..http import FetchError, fetch
+    from .fia_timing import BASES, COUNTRY, laps_from_history, parse_history_chart
+    country = (event.circuit.country if event.circuit else None) or ""
+    for cc in COUNTRY.get(country, [country[:3].lower()]):
+        for v in ("v01", "v02"):
+            for base in BASES:
+                url = f"{base}/{season}_{int(event.round):02d}_{cc}_f1_s0_timing_sprinthistorychart_{v}.pdf"
+                try:
+                    pdf = fetch(url)
+                except FetchError:
+                    continue
+                if pdf.startswith(b"%PDF"):
+                    return laps_from_history(parse_history_chart(pdf)), url
+    return [], None
+
+
 def num_of(results: list[Result]) -> set[str]:
     return {r.number for r in results}
 
 
 class F1Adapter(Adapter):
-    version = 2   # 2: sprint laps from OpenF1
+    version = 2   # 2: sprint laps (OpenF1 from 2023, FIA history charts for 2022)
     publishes_schedule = True
     full_history = True   # every season from first_season, not only the last five
     info = SeriesInfo(
@@ -212,6 +230,11 @@ class F1Adapter(Adapter):
             laps = [lp for lp in openf1_laps(season, event.date, "Sprint") if lp.number in num_of(results)]
             if laps:
                 urls.append(f"{OPENF1}/laps")
+        elif ref.type == SessionType.SPRINT and season == 2022:
+            fia, url = fia_sprint_laps(season, event)
+            laps = [lp for lp in fia if lp.number in num_of(results)]
+            if laps:
+                urls.append(url)
         return SessionData(series="f1", season=season, event_id=event.id, session=ref,
                            results=results, laps=laps, sector_count=3 if any(lp.sectors for lp in laps) else None,
                            source_urls=urls)
