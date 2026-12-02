@@ -106,3 +106,19 @@ def test_has_laps(tmp_path):
     assert _has_laps(p)
     (tmp_path / "s" / "2025" / "calendar.json").write_text('{"events": [{"sessions": [{"id": "race", "laps": true}]}]}')
     assert _seasons_with_laps(tmp_path / "s") == {2025}
+
+
+def test_fallback_guard_only_applies_to_fallback_adapters():
+    from msdata.build import fallback_only
+
+    class Plain:
+        pass
+
+    class Fb:
+        def __init__(self):
+            self.primary, self.fallback = object(), object()
+            self._used = {2025: self.fallback, 2026: self.primary}
+
+    assert not fallback_only(Plain(), 2026)   # F1, MotoGP, ...: never skipped
+    fb = Fb()
+    assert fallback_only(fb, 2025) and not fallback_only(fb, 2026) and not fallback_only(fb, 2024)

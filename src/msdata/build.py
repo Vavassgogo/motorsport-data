@@ -53,6 +53,13 @@ def _has_laps(path: Path) -> bool:
         return False
 
 
+def fallback_only(ad, season: int) -> bool:
+    """True when a FallbackAdapter answered this season from its fallback source.
+    Adapters without a fallback never qualify."""
+    fallback = getattr(ad, "fallback", None)
+    return fallback is not None and getattr(ad, "_used", {}).get(season) is fallback
+
+
 def _seasons_with_laps(series_dir: Path) -> set[int]:
     """Seasons whose calendar marks at least one session with laps (from earlier runs)."""
     out = set()
@@ -117,8 +124,7 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                 continue
             # A results-only fallback must not replace a season already published with
             # lap timing (its calendar would hide the timed sessions).
-            if getattr(ad, "_used", {}).get(season) is getattr(ad, "fallback", None) \
-                    and season in _seasons_with_laps(out / sid):
+            if fallback_only(ad, season) and season in _seasons_with_laps(out / sid):
                 print(f"[{sid} {season}] primary source unavailable; keeping the published timed season")
                 done_seasons.add(season)
                 laps_seasons.add(season)
