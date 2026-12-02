@@ -189,7 +189,7 @@ def num_of(results: list[Result]) -> set[str]:
 
 
 class F1Adapter(Adapter):
-    version = 3   # 3: 2021-22 sprints (FIA history charts / lap analysis, TracingInsights); 2: OpenF1 sprint laps
+    version = 4   # 4: 2021 sprints from TracingInsights; 3: 2021-22 sprints from FIA sheets; 2: OpenF1 sprint laps
     publishes_schedule = True
     full_history = True   # every season from first_season, not only the last five
     info = SeriesInfo(
