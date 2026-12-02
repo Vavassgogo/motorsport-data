@@ -68,17 +68,20 @@ def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[t
             continue
         lines = [x.strip() for x in text.splitlines()]
         first_t = next((i for i, x in enumerate(lines) if x == "T"), None)
+        # Newer reports print one value per line; 2022-24 ones print a lap per line
+        # ("1 T 3.3008 8.0375 ..."). Reading tokens covers both.
+        header = " ".join(lines[:first_t]) if first_t else (lines[0] if lines else "")
         # The per-car pit-lane table ("PO to SF", "Alt S/F") has no track sections.
-        cols = [x for x in lines[1:first_t or 1]]
-        if not cols or cols[0].startswith("PO to"):
+        if not header.strip() or re.match(r"^Lap\s+(PO to|Alt)", header):
             continue
         rows = cars.setdefault(m.group(1), {})
+        toks = text.split()
         i = 0
-        while i < len(lines) - 1:
-            if lines[i].isdigit() and lines[i + 1] == "T":
-                lap, j, vals = int(lines[i]), i + 2, []
-                while j < len(lines) and re.fullmatch(r"\d+\.\d+", lines[j]):
-                    vals.append(float(lines[j]))
+        while i < len(toks) - 1:
+            if toks[i].isdigit() and toks[i + 1] == "T":
+                lap, j, vals = int(toks[i]), i + 2, []
+                while j < len(toks) and re.fullmatch(r"\d+\.\d+", toks[j]):
+                    vals.append(float(toks[j]))
                     j += 1
                 if vals:
                     rows.setdefault(lap, []).extend(vals)
@@ -100,6 +103,10 @@ def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[t
             k = next((i for i in range(1, len(vals)) if abs(sum(vals[:i]) - vals[i]) < 0.02), None)
             if k is not None:
                 regular = k == n and len(vals) == n + 1
+                # Lap 1 in 2022-24 reports carries the pit-lane column too: the cars that
+                # started from the grid didn't stop, and their sections line up.
+                if lap == 1 and k == n:
+                    regular = True
                 laps.append((lap, vals[:k] if regular else [], vals[k], not regular))
             elif len(vals) >= max(n + 1, 2):      # pit out: sections from pit exit, lap, then "PI to PO"
                 laps.append((lap, [], vals[-2], True))
@@ -110,7 +117,7 @@ def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[t
 
 
 class IndyCarAdapter(Adapter):
-    version = 2   # 2: section tables with pit columns on the same header (2022-2024)
+    version = 3   # 3: 2022-24 reports print a lap per line; 2: pit columns on the same header
 
     def __init__(self):
         self.info = SeriesInfo(id="indycar", name="IndyCar Series", vehicle="car",
