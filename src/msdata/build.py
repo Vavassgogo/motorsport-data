@@ -115,6 +115,14 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                 continue
             if not events:
                 continue
+            # A results-only fallback must not replace a season already published with
+            # lap timing (its calendar would hide the timed sessions).
+            if getattr(ad, "_used", {}).get(season) is getattr(ad, "fallback", None) \
+                    and season in _seasons_with_laps(out / sid):
+                print(f"[{sid} {season}] primary source unavailable; keeping the published timed season")
+                done_seasons.add(season)
+                laps_seasons.add(season)
+                continue
             for ev in events:
                 for ref in ev.sessions:
                     public_id = ref.id.split("|")[0]
