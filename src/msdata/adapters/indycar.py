@@ -110,7 +110,7 @@ def parse_section_report(pdf_bytes: bytes) -> tuple[str | None, dict[str, list[t
 
 
 class IndyCarAdapter(Adapter):
-    version = 1
+    version = 2   # 2: section tables with pit columns on the same header (2022-2024)
 
     def __init__(self):
         self.info = SeriesInfo(id="indycar", name="IndyCar Series", vehicle="car",

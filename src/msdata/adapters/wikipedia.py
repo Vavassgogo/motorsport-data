@@ -158,6 +158,7 @@ def _class_name(path: list[str], fallback_index: int) -> str:
 
 
 class WikipediaAdapter(Adapter):
+    version = 2   # 2: positions with footnote marks ("1*")
     def __init__(self, cfg: WikiSeries):
         self.cfg = cfg
         self.info = SeriesInfo(

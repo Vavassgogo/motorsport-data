@@ -40,6 +40,7 @@ def _status(api_status: str, position) -> Status:
 
 
 class MotoGPAdapter(Adapter):
+    version = 2   # 2: 2022-2024 analysis PDF layout
     def __init__(self, series_id: str):
         self.series_id = series_id
         self.info = SeriesInfo(
@@ -195,6 +196,9 @@ def _parse_lap_line(text: str):
     """'12 2'06.723 P 27.994 30.612 27.375 40.742 340.6' -> (12, 126.723, [4 sectors], pit, valid).
     Flags ('P' pit lane, '*' cancelled) can sit anywhere after the lap number."""
     tok = text.split()
+    # Fragments of the neighbouring column can lead the line ("SPA 3 1'55.012 ...").
+    while len(tok) > 2 and not tok[0].isdigit() and (tok[0].isalpha() or re.fullmatch(r"\d*\.\d+", tok[0])):
+        tok.pop(0)
     if len(tok) < 2 or not tok[0].isdigit():
         return None
     times, pit, valid = [], False, True
@@ -206,8 +210,8 @@ def _parse_lap_line(text: str):
         elif _TIME.match(t):
             valid &= "*" not in t
             times.append(t.strip("*"))
-        elif _SPEED.match(t) and t is tok[-1]:
-            pass
+        elif t is tok[-1] and re.fullmatch(r"\d{1,3}(\.\d?)?", t):
+            pass    # top speed, sometimes cut short by the column split ("20" for 201.3)
         else:
             return None
     if not times:
@@ -218,7 +222,12 @@ def _parse_lap_line(text: str):
 
 
 _RUNS = re.compile(r"^Runs=\d+")
-_NUM = re.compile(r"^(?:\d+(?:st|nd|rd|th)|NC|DNF|DNS|DSQ|EXC)?\s*(\d{1,3})$")
+# "1st 93", "93", or (2022-2024 layout) "1st 1 Francesco BAGNAIA DUCATI"
+_NUM = re.compile(r"^(?:\d+(?:st|nd|rd|th)|NC|DNF|DNS|DSQ|EXC)?\s*(\d{1,3})(?:\s+[A-Z][A-Za-z'.\- ]*)?$")
+
+
+# The column split can glue a speed fragment in front: "42.8 3rd 89 Jorge MARTIN DUCATI".
+_NUM_IN = re.compile(r"(?:^|\s)(?:\d+(?:st|nd|rd|th)|NC|DNF|DNS|DSQ|EXC)\s+(\d{1,3})\s+[^\W\d]")
 
 
 def _column_lines(pdf_bytes: bytes) -> list[str]:
@@ -244,10 +253,17 @@ def parse_analysis_lines(lines: list[str]) -> list[Lap]:
     laps: list[Lap] = []
     current: str | None = None
     for i, text in enumerate(lines):
+        # 2022-2024 layout: "1st 23 Enea BASTIANINI DUCATI" heads each rider's block.
+        head = _NUM_IN.search(text)
+        if head and not _parse_lap_line(text):
+            current = head.group(1)
+            continue
         if _RUNS.match(text):
+            if head is None and current is not None and any(_NUM_IN.search(lines[i - k]) for k in range(1, 5) if i - k >= 0):
+                continue    # already set from the rider's heading line
             current = None
             for back in range(1, 5):          # the number line sits 1-3 lines above
-                m = _NUM.match(lines[i - back]) if i - back >= 0 else None
+                m = (_NUM.match(lines[i - back]) or _NUM_IN.search(lines[i - back])) if i - back >= 0 else None
                 if m:
                     current = m.group(1)
                     break

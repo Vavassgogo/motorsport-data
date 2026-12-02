@@ -46,6 +46,30 @@ def _version(path: Path) -> int:
 LAP_RETRY_DAYS = 120
 
 
+def _has_laps(path: Path) -> bool:
+    try:
+        return bool(json.loads(path.read_text()).get("laps"))
+    except (OSError, ValueError):
+        return False
+
+
+def _seasons_with_laps(series_dir: Path) -> set[int]:
+    """Seasons whose calendar marks at least one session with laps (from earlier runs)."""
+    out = set()
+    for cal in series_dir.glob("*/calendar.json"):
+        try:
+            c = json.loads(cal.read_text())
+        except (OSError, ValueError):
+            continue
+        if any(s.get("laps") for e in c.get("events", []) for s in e.get("sessions", [])):
+            out.add(int(cal.parent.name))
+    return out
+
+
+def _series_has_laps(series_dir: Path) -> bool:
+    return bool(_seasons_with_laps(series_dir))
+
+
 def _missing_laps(path: Path, ad, ref, ev) -> bool:
     """A recent race saved without lap timing, from a source that publishes it:
     the timing usually arrives a few days after the results, so fetch it again."""
@@ -79,6 +103,7 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
         # Newest first, so a time-budgeted run spends its time on recent seasons.
         years = seasons or list(range(this_year, oldest - 1, -1))
         done_seasons = set(index["series"].get(sid, {}).get("seasons", []))
+        laps_seasons: set[int] = set()
         for season in years:
             if deadline and time.monotonic() > deadline:
                 break
@@ -112,17 +137,27 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                         http.BYPASS_CACHE_READS = False
                     if not data.results:
                         continue
+                    if not data.laps and _has_laps(path):
+                        # A source can disappear (Al Kamel moved ELMS to a private app):
+                        # never replace timed data with a results-only fallback.
+                        print(f"[{sid} {season}] {ev.id}/{public_id}: kept the saved copy with lap timing")
+                        continue
                     data.adapter_version = ad.version
                     _write(path, to_json(data))
                     print(f"[{sid} {season}] {ev.id}/{public_id}: {len(data.results)} results, {len(data.laps)} laps")
             cal = []
+            any_laps = False
             for ev in events:
                 j = to_json(ev)
                 j.pop("_api", None)
                 for s in j.get("sessions", []):
                     s["id"] = s["id"].split("|")[0]
-                    # Lets the apps grey out sessions a time-budgeted run hasn't fetched yet.
-                    s["available"] = (out / sid / str(season) / ev.id / f"{s['id']}.json").exists()
+                    # Lets the apps grey out sessions a time-budgeted run hasn't fetched yet,
+                    # and the replay app list only sessions it can actually replay.
+                    spath = out / sid / str(season) / ev.id / f"{s['id']}.json"
+                    s["available"] = spath.exists()
+                    s["laps"] = _has_laps(spath)
+                    any_laps |= s["laps"]
                 cal.append(j)
             _write(out / sid / str(season) / "calendar.json", {"series": sid, "season": season, "events": cal})
             try:
@@ -130,12 +165,19 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
             except Exception as e:  # noqa: BLE001 - stats are extra; never block the data
                 print(f"[{sid} {season}] driver stats failed: {e}", file=sys.stderr)
             done_seasons.add(season)
+            if any_laps:
+                laps_seasons.add(season)
         try:
             nxt = ad.upcoming(this_year)
             _write(out / sid / "upcoming.json", {"series": sid, "season": this_year, "events": nxt})
         except Exception as e:  # noqa: BLE001 - a schedule is a nice-to-have
             print(f"[{sid}] upcoming failed: {e}", file=sys.stderr)
-        index["series"][sid] = {**to_json(ad.info), "seasons": sorted(done_seasons)}
+        info = to_json(ad.info)
+        # What the published data holds, not what the source promises: a series is
+        # replayable when at least one of its sessions carries lap timing.
+        info["capabilities"]["laps"] = bool(laps_seasons) or _series_has_laps(out / sid)
+        info["laps_seasons"] = sorted(laps_seasons | _seasons_with_laps(out / sid))
+        index["series"][sid] = {**info, "seasons": sorted(done_seasons)}
 
     index["generated_utc"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     index["schema_version"] = 1

@@ -94,3 +94,15 @@ def test_indycar_status_and_clock():
     assert _status("Contact") == Status.DNF_ACCIDENT
     assert _status("Mechanical") == Status.DNF_MECHANICAL
     assert abs(_clock("02:01:06.0311") - 7266.0311) < 1e-6
+
+
+def test_has_laps(tmp_path):
+    from msdata.build import _has_laps, _seasons_with_laps
+    p = tmp_path / "s" / "2025" / "e" / "race.json"
+    p.parent.mkdir(parents=True)
+    p.write_text('{"results": [1], "laps": []}')
+    assert not _has_laps(p)
+    p.write_text('{"results": [1], "laps": [{"lap": 1}]}')
+    assert _has_laps(p)
+    (tmp_path / "s" / "2025" / "calendar.json").write_text('{"events": [{"sessions": [{"id": "race", "laps": true}]}]}')
+    assert _seasons_with_laps(tmp_path / "s") == {2025}
