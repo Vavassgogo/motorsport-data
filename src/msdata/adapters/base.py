@@ -13,6 +13,9 @@ class Adapter(ABC):
     # by an older version instead of keeping them.
     version: int = 1
 
+    # True where upcoming() reads a real schedule: an empty list then means the season is over.
+    publishes_schedule = False
+
     @abstractmethod
     def calendar(self, season: int) -> list[Event]:
         """Events of the season that have finished (the builder skips future ones)."""

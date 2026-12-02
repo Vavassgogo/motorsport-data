@@ -177,7 +177,8 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                 laps_seasons.add(season)
         try:
             nxt = ad.upcoming(this_year)
-            _write(out / sid / "upcoming.json", {"series": sid, "season": this_year, "events": nxt})
+            _write(out / sid / "upcoming.json", {"series": sid, "season": this_year, "events": nxt,
+                                                "schedule": bool(getattr(ad, "publishes_schedule", False))})
         except Exception as e:  # noqa: BLE001 - a schedule is a nice-to-have
             print(f"[{sid}] upcoming failed: {e}", file=sys.stderr)
         info = to_json(ad.info)

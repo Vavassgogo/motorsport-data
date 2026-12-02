@@ -37,6 +37,7 @@ def _status(text: str) -> Status:
 
 
 class NascarAdapter(Adapter):
+    publishes_schedule = True
     def __init__(self, series_id: str):
         self.series_id = series_id
         self.num, name = _SERIES[series_id]

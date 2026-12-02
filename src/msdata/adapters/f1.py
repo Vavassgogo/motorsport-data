@@ -67,6 +67,7 @@ def _paged(path: str, key: str) -> list[dict]:
 
 
 class F1Adapter(Adapter):
+    publishes_schedule = True
     full_history = True   # every season from first_season, not only the last five
     info = SeriesInfo(
         id="f1", name="Formula 1", vehicle="car",

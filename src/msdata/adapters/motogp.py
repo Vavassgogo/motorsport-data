@@ -40,6 +40,7 @@ def _status(api_status: str, position) -> Status:
 
 
 class MotoGPAdapter(Adapter):
+    publishes_schedule = True
     version = 2   # 2: 2022-2024 analysis PDF layout
     def __init__(self, series_id: str):
         self.series_id = series_id
