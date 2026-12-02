@@ -113,20 +113,30 @@ def openf1_laps(season: int, date: str, session_name: str) -> list[Lap]:
 
 
 def fia_sprint_laps(season: int, event: Event) -> tuple[list[Lap], str | None]:
-    """2022 sprints, before OpenF1: the FIA's sprint history chart (lap times only)."""
+    """2021-22 sprints, before OpenF1: the FIA's sprint history chart, or its lap
+    analysis where no chart was published (lap times only)."""
     from ..http import FetchError, fetch
-    from .fia_timing import BASES, COUNTRY, laps_from_history, parse_history_chart
+    from .fia_timing import (BASES, COUNTRY, laps_from_history, laps_from_lap_analysis, parse_history_chart,
+                             parse_lap_analysis)
     country = (event.circuit.country if event.circuit else None) or ""
-    for cc in COUNTRY.get(country, [country[:3].lower()]):
-        for v in ("v01", "v02"):
-            for base in BASES:
-                url = f"{base}/{season}_{int(event.round):02d}_{cc}_f1_s0_timing_sprinthistorychart_{v}.pdf"
-                try:
-                    pdf = fetch(url)
-                except FetchError:
-                    continue
-                if pdf.startswith(b"%PDF"):
-                    return laps_from_history(parse_history_chart(pdf)), url
+    docs = [("sprinthistorychart", parse_history_chart, laps_from_history),
+            ("sprintlapanalysis", parse_lap_analysis, laps_from_lap_analysis),
+            ("sprintqualifyinghistorychart", parse_history_chart, laps_from_history),
+            ("sprintqualifyinglapanalysis", parse_lap_analysis, laps_from_lap_analysis)]
+    for doc, parse, build in docs:
+        for cc in COUNTRY.get(country, [country[:3].lower()]):
+            for code in ("s0", "q0"):
+                for v in ("v01", "v02"):
+                    for base in BASES:
+                        url = f"{base}/{season}_{int(event.round):02d}_{cc}_f1_{code}_timing_{doc}_{v}.pdf"
+                        try:
+                            pdf = fetch(url)
+                        except FetchError:
+                            continue
+                        if pdf.startswith(b"%PDF"):
+                            laps = build(parse(pdf))
+                            if laps:
+                                return laps, url
     return [], None
 
 
@@ -135,7 +145,7 @@ def num_of(results: list[Result]) -> set[str]:
 
 
 class F1Adapter(Adapter):
-    version = 2   # 2: sprint laps (OpenF1 from 2023, FIA history charts for 2022)
+    version = 3   # 3: 2021-22 sprints from FIA history charts or lap analysis; 2: OpenF1 sprint laps
     publishes_schedule = True
     full_history = True   # every season from first_season, not only the last five
     info = SeriesInfo(
@@ -231,7 +241,7 @@ class F1Adapter(Adapter):
             laps = [lp for lp in openf1_laps(season, event.date, "Sprint") if lp.number in num_of(results)]
             if laps:
                 urls.append(f"{OPENF1}/laps")
-        elif ref.type == SessionType.SPRINT and season == 2022:
+        elif ref.type == SessionType.SPRINT and season in (2021, 2022):
             fia, url = fia_sprint_laps(season, event)
             laps = [lp for lp in fia if lp.number in num_of(results)]
             if laps:

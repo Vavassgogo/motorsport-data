@@ -226,6 +226,71 @@ def laps_from_history(cars: dict[str, dict[int, tuple[float, bool]]]) -> list[La
     return out
 
 
+def parse_lap_analysis(pdf_bytes: bytes) -> dict[str, dict[int, tuple[float | None, str | None, bool]]]:
+    """car -> {lap: (lap time, crossing clock for lap 1, pit)} from a "Lap Analysis".
+
+    Three drivers sit side by side, each over two (LAP, TIME) column pairs; lap 1
+    gives the time of day it ended instead of a lap time."""
+    import pdfplumber
+    cars: dict[str, dict[int, tuple[float | None, str | None, bool]]] = {}
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        for page in pdf.pages:
+            w = page.width
+            for k in range(3):
+                text = page.crop((k * w / 3, 0, (k + 1) * w / 3, page.height)).extract_text() or ""
+                current = None
+                for line in text.splitlines():
+                    toks = line.split()
+                    if len(toks) >= 3 and toks[0].isdigit() and toks[1][:1].isupper() and toks[1].isalpha() \
+                            and not _LAPTIME.match(toks[1]):
+                        current = toks[0]
+                        continue
+                    if current is None:
+                        continue
+                    j = 0
+                    while j < len(toks) - 1:
+                        if toks[j].isdigit():
+                            lap, val = int(toks[j]), toks[j + 1]
+                            pit = j + 2 < len(toks) and toks[j + 2] == "P"
+                            if _CLOCK.match(val):
+                                cars.setdefault(current, {})[lap] = (None, val, pit)
+                            elif _LAPTIME.match(val):
+                                cars.setdefault(current, {})[lap] = (parse_clock(val), None, pit)
+                            j += 3 if pit else 2
+                        else:
+                            j += 1
+    return cars
+
+
+def laps_from_lap_analysis(cars: dict[str, dict[int, tuple[float | None, str | None, bool]]]) -> list[Lap]:
+    """Race time from lap 1's crossing clock (to the second) and the lap times after it;
+    the start is estimated as the first crossing minus a standing-start lap."""
+    def secs(clock: str) -> float:
+        h, m, s_ = (int(x) for x in clock.split(":"))
+        return h * 3600 + m * 60 + s_
+    firsts = {c: secs(v[1][1]) for c, v in cars.items() if 1 in v and v[1][1]}
+    if not firsts:
+        return []
+    lap2 = sorted(v[2][0] for v in cars.values() if 2 in v and v[2][0])
+    typical = lap2[len(lap2) // 2] if lap2 else 90.0
+    start = min(firsts.values()) - typical * 1.08
+    out: list[Lap] = []
+    for car, laps in cars.items():
+        if car not in firsts:
+            continue
+        elapsed = firsts[car] - start
+        for n in sorted(laps):
+            t, _clock, pit = laps[n]
+            if n == 1:
+                t = elapsed
+            elif t is None or n != out[-1].lap + 1:
+                break
+            else:
+                elapsed += t
+            out.append(Lap(number=car, lap=n, time_s=round(t, 3), sectors=None, pit=pit, elapsed_s=round(elapsed, 3)))
+    return out
+
+
 def to_laps(cars: dict[str, dict]) -> list[Lap]:
     """Rebuild race time from lap 1's crossing clock and the lap times after it."""
     def secs_of(clock: str) -> float:
