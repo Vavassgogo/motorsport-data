@@ -32,7 +32,7 @@ COUNTRY = {
     "UAE": ["uae", "are"], "United Arab Emirates": ["uae", "are"], "Portugal": ["por"],
 }
 _THREE = re.compile(r"^(?:\d+:)?\d{1,2}\.\d{3}$")
-_CLOCK = re.compile(r"^\d{1,2}:\d{2}:\d{2}$")
+_CLOCK = re.compile(r"^\d{1,2}:\d{1,2}:\d{2}$")   # "9:9:05" happens (Spa 2025)
 _HEAD = re.compile(r"(\d{1,2})\s+([A-Z][^\d]*?[A-Z]{2,}[A-Z' -]*)(?=\s+\d{1,2}\s+[A-Z]|$)")
 
 
@@ -154,7 +154,7 @@ class FiaTimingAdapter(Adapter):
         self.info = base.info
         self.info.capabilities.laps = True
         self.info.capabilities.sectors = True
-        self.version = base.version + 1
+        self.version = base.version + 2   # +2: lap-1 clocks like "9:9:05"
         self._weekends: dict[int, list[dict]] = {}
 
     def calendar(self, season: int) -> list[Event]:
