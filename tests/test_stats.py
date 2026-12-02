@@ -130,3 +130,7 @@ def test_cache_keeps_documents_and_past_seasons_only():
     assert is_stable("https://api.jolpi.ca/ergast/f1/2019/5/laps.json?limit=2000", 2026)
     assert not is_stable("https://api.jolpi.ca/ergast/f1/2026.json?limit=100", 2026)
     assert not is_stable("https://api.motogp.pulselive.com/motogp/v1/results/events?seasonUuid=abc", 2026)
+    assert is_stable("https://en.wikipedia.org/w/api.php?page=2019_Formula_2_Championship", 2026)
+    # digits inside an ID are not a year
+    assert not is_stable("https://api.motogp.pulselive.com/motogp/v1/results/session/"
+                         "d7a89423-9dfe-40c1-b374-5021c27c1906/classification?test=false", 2026)

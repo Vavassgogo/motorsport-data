@@ -80,7 +80,7 @@ def _series_has_laps(series_dir: Path) -> bool:
 def _missing_laps(path: Path, ad, ref, ev) -> bool:
     """A recent race saved without lap timing, from a source that publishes it:
     the timing usually arrives a few days after the results, so fetch it again."""
-    if not path.exists() or not ad.info.capabilities.laps or ref.type != SessionType.RACE:
+    if not path.exists() or not ad.info.capabilities.laps or ref.type not in (SessionType.RACE, SessionType.SPRINT):
         return False
     try:
         age = (dt.date.today() - dt.date.fromisoformat(ev.date)).days

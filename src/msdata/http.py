@@ -53,7 +53,8 @@ def is_stable(url: str, this_year: int | None = None) -> bool:
     low = url.lower().split("?")[0]
     if low.endswith((".pdf", ".csv")):
         return True
-    years = [int(y) for y in re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", url)]
+    # A year stands on its own ("/2019/", "2019_Formula"), never inside an ID ("c27c1906").
+    years = [int(y) for y in re.findall(r"(?<![0-9A-Za-z])(19\d\d|20\d\d)(?![0-9A-Za-z])", url)]
     return bool(years) and max(years) < this_year
 
 
