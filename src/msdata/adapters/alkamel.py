@@ -76,6 +76,24 @@ def _csv(raw: bytes) -> list[dict[str, str]]:
     return [{head[i]: v.strip() for i, v in enumerate(r) if i < len(head)} for r in rows[1:] if any(r)]
 
 
+def classification_from_analysis(laps: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Results rows (as in the classification CSV) rebuilt from the lap analysis CSV."""
+    last: dict[str, dict[str, str]] = {}
+    for r in laps:
+        if r.get("LAP_NUMBER", "").isdigit() and (r["NUMBER"] not in last or
+                                                  int(r["LAP_NUMBER"]) > int(last[r["NUMBER"]]["LAP_NUMBER"])):
+            last[r["NUMBER"]] = r
+    order = sorted(last.values(), key=lambda r: (-int(r["LAP_NUMBER"]), parse_clock(r.get("ELAPSED")) or 1e9))
+    out = []
+    for pos, r in enumerate(order, start=1):
+        first, _, second = (r.get("DRIVER_NAME") or "").partition(" ")
+        out.append({"POSITION": str(pos), "NUMBER": r["NUMBER"], "STATUS": "Classified",
+                    "LAPS": r["LAP_NUMBER"], "TOTAL_TIME": r.get("ELAPSED", ""), "GAP_FIRST": "",
+                    "TEAM": r.get("TEAM", ""), "CLASS": r.get("CLASS", ""), "VEHICLE": r.get("MANUFACTURER", ""),
+                    "DRIVER_FIRSTNAME": first, "DRIVER_SECONDNAME": second})
+    return out
+
+
 class AlkamelAdapter(Adapter):
     version = 2   # v2: retirements detected from the time cards; lap elapsed time
 
@@ -172,10 +190,17 @@ class AlkamelAdapter(Adapter):
             self.calendar(season)
         files = next(f for ev, f in self._events[season] if ev.id == event.id)[ref.id]
         res_file = self._pick(files, "03_results_") or self._pick(files, "03_classification_")
-        if not res_file:
-            raise FetchError("no results CSV")
         url = lambda f: self.base + urllib.parse.quote(f)
-        rows = _csv(fetch(url(res_file)))
+        if res_file:
+            rows = _csv(fetch(url(res_file)))
+        else:
+            # Some races publish the classification as a PDF only, but the lap-by-lap CSV is
+            # there: laps completed, then race time, give the finishing order.
+            an = self._pick(files, "23_analysis_")
+            if not an:
+                raise FetchError("no results CSV")
+            res_file = an
+            rows = classification_from_analysis(_csv(fetch(url(an))))
         grid_rows = []
         grid_file = self._pick(files, "02_grid_")
         if grid_file:
