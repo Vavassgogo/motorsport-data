@@ -149,8 +149,9 @@ def _cell_result(cell: Cell) -> tuple[int | None, Status, bool] | None:
 def _class_name(path: list[str], fallback_index: int) -> str:
     """'Hypercar World Endurance Drivers' Championship' -> 'Hypercar'."""
     for h in reversed(path):
-        h2 = re.sub(r"(?i)(world endurance|drivers'?|driver'?s'?|championship|standings|endurance|"
-                    r"trophy|cup|results|and|the|fia|world|\(.*?\))", " ", h)
+        h2 = re.sub(r"(?i)(\bworld endurance\b|\bdrivers'?|\bdriver'?s'?|\bchampionship\b|\bstandings\b|"
+                    r"\bendurance\b|\btrophy\b|\bcup\b|\bresults\b|\band\b|\bthe\b|\bfia\b|\bworld\b|"
+                    r"\bfor\b|\bof\b|\bin\b|\(.*?\))", " ", h)
         h2 = re.sub(r"\s+", " ", h2).strip(" -–:")
         if h2 and len(h2) <= 20:
             return h2
@@ -158,7 +159,7 @@ def _class_name(path: list[str], fallback_index: int) -> str:
 
 
 class WikipediaAdapter(Adapter):
-    version = 2   # 2: positions with footnote marks ("1*")
+    version = 3   # 3: class names ("for LMGT3" -> "LMGT3"); 2: positions with footnote marks ("1*")
     def __init__(self, cfg: WikiSeries):
         self.cfg = cfg
         self.info = SeriesInfo(

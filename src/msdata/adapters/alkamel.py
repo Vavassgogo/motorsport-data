@@ -35,6 +35,7 @@ class AlkamelSeries:
     host: str
     championship: str          # regex matched against the championship folder name
     first_season: int = 2022
+    multiclass: bool = True    # False: CLASS holds a rookie/cup marker, not a separate race
 
 
 SERIES = [
@@ -44,9 +45,9 @@ SERIES = [
                   r"Michelin Pilot Challenge"),
     AlkamelSeries("elms", "European Le Mans Series", "elms.alkamelsystems.com", r"^\d+_European Le Mans Series$"),
     AlkamelSeries("f4-spain", "F4 Spanish Championship", "f4spain-e3.alkamelsystems.com", r"F4\s*Spain",
-                  first_season=2024),
+                  first_season=2024, multiclass=False),
     AlkamelSeries("eurocup-3", "Eurocup-3", "f4spain-e3.alkamelsystems.com", r"Eurocup\s*-?3",
-                  first_season=2024),
+                  first_season=2024, multiclass=False),
     # WEC and Asian Le Mans moved to the new Al Kamel app (private back end, not used).
     # These classic hosts answered 503 in Nov 2026; tried each run, Wikipedia used otherwise.
     AlkamelSeries("wec", "FIA World Endurance Championship", "fiawec.results.alkamelcloud.com", r"FIA WEC|WEC"),
@@ -76,7 +77,7 @@ def _csv(raw: bytes) -> list[dict[str, str]]:
 
 
 class AlkamelAdapter(Adapter):
-    version = 2   # v2: retirements detected from the time cards; lap elapsed time
+    version = 3   # v3: single-seater driver names, rookie flag no longer a class; v2: retirements from time cards
 
     def __init__(self, cfg: AlkamelSeries):
         self.cfg = cfg
@@ -219,7 +220,9 @@ class AlkamelAdapter(Adapter):
         results: list[Result] = []
         class_pos: dict[str, int] = {}
         for r in ordered:
-            cls = r.get("CLASS") or None
+            cls = (r.get("CLASS") or "").strip() or None
+            if not self.cfg.multiclass:
+                cls = None
             st = _STATUS.get(r.get("STATUS", "").lower(), Status.DNF_OTHER)
             detail = r.get("STATUS") or None
             if st == Status.FINISHED and flag_time is not None and r["NUMBER"] in last_cross \
@@ -233,9 +236,11 @@ class AlkamelAdapter(Adapter):
             for k in range(1, 7):
                 first, last = r.get(f"DRIVER{k}_FIRSTNAME", ""), r.get(f"DRIVER{k}_SECONDNAME", "")
                 full = f"{first} {last}".strip() or r.get(f"DRIVER_{k}", "")
+                if not full and k == 1:   # single-seater sheets: DRIVER_FIRSTNAME, no index
+                    full = f"{r.get('DRIVER_FIRSTNAME', '')} {r.get('DRIVER_SECONDNAME', '')}".strip()
                 if full:
                     full = _tidy_name(full)
-                    crew.append(Competitor(slug(full), full, r.get(f"DRIVER{k}_COUNTRY") or None))
+                    crew.append(Competitor(slug(full), full, r.get(f"DRIVER{k}_COUNTRY") or r.get("DRIVER_COUNTRY") or None))
             gap = r.get("GAP_FIRST", "")
             results.append(Result(
                 position=pos, number=r["NUMBER"], competitors=crew, team=r.get("TEAM") or None,
