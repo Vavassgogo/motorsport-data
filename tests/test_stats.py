@@ -134,3 +134,32 @@ def test_cache_keeps_documents_and_past_seasons_only():
     # digits inside an ID are not a year
     assert not is_stable("https://api.motogp.pulselive.com/motogp/v1/results/session/"
                          "d7a89423-9dfe-40c1-b374-5021c27c1906/classification?test=false", 2026)
+
+
+def test_approximate_laps_keep_the_real_start_and_finish():
+    from msdata.approx import Entry, synthesize
+    entries = [Entry("10", 2, 31, 3714.454), Entry("5", 6, 31, 3715.379), Entry("3", 1, 31, 3720.0),
+               Entry("14", 17, 30, None),          # classified a lap down
+               Entry("9", 19, 1, None),            # retired on lap 1
+               Entry("7", 13, 0, None)]            # never completed a lap
+    laps = synthesize(entries)
+    by = lambda n: sorted((lp for lp in laps if lp.number == n), key=lambda lp: lp.lap)
+    assert by("10")[-1].elapsed_s == 3714.454 and by("5")[-1].elapsed_s == 3715.379    # real finishing times
+    assert [lp.number for lp in sorted((x for x in laps if x.lap == 31), key=lambda x: x.position)] == ["10", "5", "3"]
+    # lap 1 still follows the grid: pole sitter (3) ahead of the eventual winner (10)
+    assert by("3")[0].position < by("10")[0].position < by("5")[0].position
+    assert len(by("14")) == 30 and by("14")[-1].elapsed_s > 3714.454     # flagged after the winner
+    assert len(by("9")) == 1 and not by("7")
+    assert all(lp.time_s > 0 for lp in laps)
+
+
+def test_approximate_sessions_are_not_lap_timing(tmp_path):
+    import json
+    from msdata.build import _has_laps, _is_approximate
+    real, fake, none = tmp_path / "a.json", tmp_path / "b.json", tmp_path / "c.json"
+    real.write_text(json.dumps({"laps": [{"lap": 1}]}))
+    fake.write_text(json.dumps({"laps": [{"lap": 1}], "approximate": True}))
+    none.write_text(json.dumps({"results": []}))
+    assert _has_laps(real) and not _is_approximate(real)
+    assert not _has_laps(fake) and _is_approximate(fake)
+    assert not _has_laps(none) and not _is_approximate(none)

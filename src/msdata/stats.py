@@ -107,7 +107,8 @@ def season_stats(season_dir: Path) -> dict:
         if not path.exists():
             continue
         data = json.loads(path.read_text())
-        laps = data.get("laps") or []
+        # Synthesized laps hold no real passes or lap-1 moves.
+        laps = [] if data.get("approximate") else (data.get("laps") or [])
         classes = {str(r["number"]): r.get("car_class") for r in data["results"]}
         pmap = passes(laps, data.get("sector_count"), classes) if laps else {}
         l1 = lap1_positions(laps) if laps else {}

@@ -132,6 +132,8 @@ class SessionData:
     notes: list[str] = field(default_factory=list)
     source_urls: list[str] = field(default_factory=list)
     adapter_version: int = 1
+    # True when `laps` were synthesized from the classification (msdata.approx), not timed.
+    approximate: bool | None = None
 
 
 def to_json(obj: Any) -> Any:

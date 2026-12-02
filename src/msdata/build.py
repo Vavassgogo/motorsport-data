@@ -47,8 +47,18 @@ LAP_RETRY_DAYS = 120
 
 
 def _has_laps(path: Path) -> bool:
+    """Real lap timing: laps synthesized from the classification don't count."""
     try:
-        return bool(json.loads(path.read_text()).get("laps"))
+        d = json.loads(path.read_text())
+        return bool(d.get("laps")) and not d.get("approximate")
+    except (OSError, ValueError):
+        return False
+
+
+def _is_approximate(path: Path) -> bool:
+    try:
+        d = json.loads(path.read_text())
+        return bool(d.get("laps")) and bool(d.get("approximate"))
     except (OSError, ValueError):
         return False
 
@@ -88,10 +98,7 @@ def _missing_laps(path: Path, ad, ref, ev) -> bool:
         return False
     if age > LAP_RETRY_DAYS:
         return False
-    try:
-        return not json.loads(path.read_text()).get("laps")
-    except (OSError, ValueError):
-        return False
+    return not _has_laps(path)
 
 
 def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool,
@@ -151,7 +158,7 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                         http.BYPASS_CACHE_READS = False
                     if not data.results:
                         continue
-                    if not data.laps and _has_laps(path):
+                    if (not data.laps or data.approximate) and _has_laps(path):
                         # A source can disappear (Al Kamel moved ELMS to a private app):
                         # never replace timed data with a results-only fallback.
                         print(f"[{sid} {season}] {ev.id}/{public_id}: kept the saved copy with lap timing")
@@ -172,6 +179,10 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                     s["available"] = spath.exists()
                     s["laps"] = _has_laps(spath)
                     any_laps |= s["laps"]
+                    # Approximate replays get their own flag: apps that don't know it keep
+                    # hiding the session, apps that do can list it with a label.
+                    if _is_approximate(spath):
+                        s["approx"] = True
                 cal.append(j)
             _write(out / sid / str(season) / "calendar.json", {"series": sid, "season": season, "events": cal})
             try:

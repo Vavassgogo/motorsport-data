@@ -389,10 +389,11 @@ class FiaTimingAdapter(Adapter):
         self.info = base.info
         self.info.capabilities.laps = True
         self.info.capabilities.sectors = True
-        self.version = base.version + 4   # +4: formel3guide charts, two-feature weekends; +3: FIA event pages
+        self.version = base.version + 5   # +5: approximate replays; +4: formel3guide, two-feature weekends
         self._weekends: dict[int, list[dict]] = {}
         self._docs: dict[int, list[dict]] = {}
         self._f3guide: dict[tuple[int, str], list[str]] = {}
+        self._rounds: dict[int, list[tuple[str, list[dict]]]] = {}
 
     def calendar(self, season: int) -> list[Event]:
         return self.base.calendar(season)
@@ -442,7 +443,64 @@ class FiaTimingAdapter(Adapter):
                 self._from_f3guide(season, event, ref, data, known)
         except Exception as e:  # noqa: BLE001 - results stand on their own
             print(f"[{self.series} {season} {event.id}] FIA timing unavailable: {e}")
+        if not data.laps:
+            try:
+                self._approximate(season, event, ref, data)
+            except Exception as e:  # noqa: BLE001
+                print(f"[{self.series} {season} {event.id}] no approximate replay: {e}")
         return data
+
+    def _round_tables(self, season: int) -> list[tuple[str, list[dict]]]:
+        """(article title, classification rows) for every race of the season, from the
+        Wikipedia round articles the season article links to."""
+        if season not in self._rounds:
+            from . import wiki_rounds
+            from .wikipedia import _page_html
+            current = season >= dt.date.today().year
+            title = self.base._load(season)[1]["title"]
+            page = _page_html(title, season, current)
+            tables: list[tuple[str, list[dict]]] = []
+            words = "Formula_2" if self.series == "f2" else "Formula_3"
+            for t in wiki_rounds.round_titles(page[1] if page else "", words):
+                if not t.startswith(str(season)):
+                    continue
+                html = wiki_rounds._html(t, cache=not current)
+                tables += [(t, rows) for rows in wiki_rounds.classifications(html or "")]
+            self._rounds[season] = tables
+        return self._rounds[season]
+
+    def _approximate(self, season: int, event: Event, ref: SessionRef, data: SessionData) -> None:
+        """No timing sheet anywhere: build an approximate replay from the classification
+        in the round's Wikipedia article (grid, laps completed, finishing times)."""
+        from .. import approx
+        order = [r.competitors[0].id for r in sorted((r for r in data.results if r.position),
+                                                     key=lambda r: r.position) if r.competitors]
+        if len(order) < 5:
+            return
+        for title, rows in self._round_tables(season):
+            top = [r["driver"] for r in rows if r["pos"]][:5]
+            if top[:1] != order[:1] or sum(a == b for a, b in zip(top, order[:5])) < 4:
+                continue
+            by_driver = {r["driver"]: r for r in rows}
+            t_win = rows[0]["time_s"]
+            entries = []
+            for res in data.results:
+                row = by_driver.get(res.competitors[0].id) if res.competitors else None
+                if not row:
+                    continue
+                total = row["time_s"] or (t_win + row["gap_s"] if row["gap_s"] is not None else None)
+                # the classification's own figures are real: keep them on the result
+                res.grid, res.laps = row["grid"] or res.grid, row["laps"]
+                if total and res.position:
+                    res.time_s, res.gap_s = total, (total - t_win if res.position > 1 else None)
+                entries.append(approx.Entry(res.number, row["grid"], row["laps"], total if res.position else None))
+            laps = approx.synthesize(entries)
+            if laps:
+                data.laps, data.sector_count, data.approximate = laps, None, True
+                data.source_urls = list(data.source_urls or []) + [
+                    "https://en.wikipedia.org/wiki/" + title.replace(" ", "_")]
+                data.notes = list(data.notes or []) + [approx.NOTE]
+            return
 
     def _from_f3guide(self, season: int, event: Event, ref: SessionRef, data: SessionData, known: set[str]) -> None:
         """The same FIA history charts, kept by formel3guide.com. Several series can race
