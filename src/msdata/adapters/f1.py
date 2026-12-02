@@ -140,12 +140,56 @@ def fia_sprint_laps(season: int, event: Event) -> tuple[list[Lap], str | None]:
     return [], None
 
 
+TRACING = "https://raw.githubusercontent.com/TracingInsights-Archive"
+
+
+def tracing_laps(season: int, event_name: str, session_names: tuple[str, ...]) -> tuple[list[Lap], str | None]:
+    """Laps from the TracingInsights archive (MIT, github.com/TracingInsights-Archive):
+    one laptimes.json per driver with lap, sector and session-clock times. Used where
+    neither OpenF1 nor the FIA has the session (the 2021 sprints)."""
+    import urllib.parse
+    from ..http import FetchError
+    for name in session_names:
+        base = f"{TRACING}/{season}/main/{urllib.parse.quote(event_name)}/{urllib.parse.quote(name)}"
+        try:
+            drivers = fetch_json(f"{base}/drivers.json")["drivers"]
+        except (FetchError, ValueError, KeyError):
+            continue
+        num = lambda v: None if v in (None, "None") else float(v)
+        per_car = {}
+        for d in drivers:
+            try:
+                per_car[str(d["dn"])] = fetch_json(f"{base}/{d['driver']}/laptimes.json")
+            except (FetchError, ValueError):
+                continue
+        starts = [num(t["lST"][0]) for t in per_car.values() if t.get("lap") and t["lap"][0] == 1 and num(t["lST"][0])]
+        if not starts:
+            continue
+        t0 = min(starts)
+        laps: list[Lap] = []
+        for car, t in per_car.items():
+            for i, n in enumerate(t["lap"]):
+                end, begin = num(t["sesT"][i]), num(t["lST"][i])
+                lap_time = num(t["time"][i]) or (end - begin if end and begin else None)
+                if lap_time is None or end is None:
+                    break
+                secs = [num(t[k][i]) for k in ("s1", "s2", "s3")]
+                pos = num(t["pos"][i])
+                laps.append(Lap(number=car, lap=int(n), time_s=round(lap_time, 3),
+                                sectors=secs if all(x is not None for x in secs) else None,
+                                position=int(pos) if pos else None,
+                                pit=num(t["pin"][i]) is not None, elapsed_s=round(end - t0, 3)))
+        if laps:
+            return laps, base
+    return [], None
+
+
 def num_of(results: list[Result]) -> set[str]:
     return {r.number for r in results}
 
 
 class F1Adapter(Adapter):
-    version = 3   # 3: 2021-22 sprints from FIA history charts or lap analysis; 2: OpenF1 sprint laps
+    version = 3   # 3: 2021-22 sprints (FIA history charts / lap analysis, TracingInsights); 2: OpenF1 sprint laps
     publishes_schedule = True
     full_history = True   # every season from first_season, not only the last five
     info = SeriesInfo(
@@ -244,6 +288,9 @@ class F1Adapter(Adapter):
         elif ref.type == SessionType.SPRINT and season in (2021, 2022):
             fia, url = fia_sprint_laps(season, event)
             laps = [lp for lp in fia if lp.number in num_of(results)]
+            if not laps:
+                fia, url = tracing_laps(season, event.name, ("Sprint Qualifying", "Sprint"))
+                laps = [lp for lp in fia if lp.number in num_of(results)]
             if laps:
                 urls.append(url)
         return SessionData(series="f1", season=season, event_id=event.id, session=ref,
