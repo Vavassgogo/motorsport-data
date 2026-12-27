@@ -41,6 +41,7 @@ class WikiSeries:
     multiclass: bool = False
     labels: dict[str, tuple[str, SessionType]] = field(default_factory=dict)  # race label -> session
     straddles: bool = False               # winter series named "2024–25": season key = end year
+    codrivers: bool = False               # endurance rounds list the co-driver on a row of their own
     first_season: int = 2022
 
 
@@ -61,7 +62,7 @@ SERIES: list[WikiSeries] = [
     WikiSeries("elms", "European Le Mans Series", ["{y} European Le Mans Series"], multiclass=True),
     WikiSeries("alms", "Asian Le Mans Series", ["{p}–{s} Asian Le Mans Series", "{y} Asian Le Mans Series"],
                multiclass=True, straddles=True),
-    WikiSeries("supercars", "Supercars Championship", ["{y} Supercars Championship"]),
+    WikiSeries("supercars", "Supercars Championship", ["{y} Supercars Championship"], codrivers=True),
     WikiSeries("btcc", "British Touring Car Championship", ["{y} British Touring Car Championship"]),
     WikiSeries("dtm", "DTM", ["{y} Deutsche Tourenwagen Masters", "{y} DTM"]),
     WikiSeries("gtwc-europe", "GT World Challenge Europe", ["{y} GT World Challenge Europe"], multiclass=True),
@@ -285,7 +286,8 @@ def standings_json(classes: list[dict], url: str) -> dict:
 
 class WikipediaAdapter(Adapter):
     # 4: car numbers and teams from every entry list and from the table itself, one row
-    #    per car, crews that raced for two teams, no penalty column read as a race
+    #    per car, crews that raced for two teams, no penalty column read as a race,
+    #    Supercars co-drivers in their car
     # 3: class names ("for LMGT3" -> "LMGT3"); 2: positions with footnote marks ("1*")
     version = 4
     def __init__(self, cfg: WikiSeries):
@@ -624,6 +626,30 @@ class WikipediaAdapter(Adapter):
                 break
         return out
 
+    @staticmethod
+    def _pair_codrivers(results: list[Result], races: dict) -> list[Result]:
+        """Supercars' endurance rounds: the co-driver has a row of their own, under their
+        own number, with the car's finishing position. Two rows on one position, one of
+        them a driver with only a handful of races all season, are one car."""
+        starts: dict[str, int] = {}
+        for race in races.values():
+            for row in race["rows"]:
+                for n in row[1]:
+                    starts[n] = starts.get(n, 0) + 1
+        by_pos: dict[int, list[Result]] = {}
+        for r in results:
+            if r.position is not None:
+                by_pos.setdefault(r.position, []).append(r)
+        drop = set()
+        for pair in by_pos.values():
+            if len(pair) != 2:
+                continue
+            a, b = sorted(pair, key=lambda r: -starts.get(r.competitors[0].name, 0))
+            if starts.get(b.competitors[0].name, 0) <= 4 < starts.get(a.competitors[0].name, 0):
+                a.competitors.extend(c for c in b.competitors if c.id not in {x.id for x in a.competitors})
+                drop.add(id(b))
+        return [r for r in results if id(r) not in drop]
+
     # --- adapter API -----------------------------------------------------
     def standings(self, season: int) -> dict | None:
         """The championship tables as the article prints them: official points, so
@@ -673,6 +699,8 @@ class WikipediaAdapter(Adapter):
             results.append(res)
             if num:
                 cars[key] = res
+        if self.cfg.codrivers:
+            results = self._pair_codrivers(results, meta["sessions"]["races"])
         results.sort(key=lambda r: (r.car_class or "", r.position is None, r.position or 0))
         title = meta["title"]
         return SessionData(

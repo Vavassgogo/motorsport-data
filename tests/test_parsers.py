@@ -396,3 +396,26 @@ def test_saved_session_is_refetched_when_its_source_or_version_changes(tmp_path)
     p.write_text(json.dumps({"adapter_version": 4, "adapter": "A"}))
     assert build.is_current(p, A())
     assert not build.is_current(p, B())                       # another source answers this season now
+
+
+def _bend(waters_finish):
+    races = ["!R%d" % i for i in range(1, 7)]
+    return (_h(2, "Calendar") + _tbl([["!Round", "!Circuit", "!Dates"], ["1", "Sydney", "20–22 February"],
+                                      ["2", "The Bend", "11–13 September"]])
+            + _h(2, "Results and standings") + _h(3, "Drivers championship") + _tbl([
+                [("!Pos", 'rowspan="2"'), ("!Driver", 'rowspan="2"'), ("!No.", 'rowspan="2"'), ("!SMP", 'colspan="6"'),
+                 "!BEN", ("!Points", 'rowspan="2"')],
+                races + ["!"],
+                ["!1", "Thomas Randle", "55", "1", "2", "1", "2", "1", "2", "11", "!900"],
+                ["!2", "Cameron Waters", "6", "2", "1", "2", "1", "2", "1", waters_finish, "!880"],
+                ["!30", "Reuben Goodall", "5", "", "", "", "", "", "", "11", "!60"]]))
+
+
+def test_wikipedia_supercars_codriver_joins_the_car_on_the_same_position():
+    d = _session(_series("supercars"), 2026, _bend("12"), 2)
+    assert [(r.position, r.number, [c.name for c in r.competitors]) for r in d.results] == [
+        (11, "55", ["Thomas Randle", "Reuben Goodall"]), (12, "6", ["Cameron Waters"])]
+    # three rows on one place say nothing about who shared a car: left alone
+    d = _session(_series("supercars"), 2026, _bend("11"), 2)
+    assert [(r.number, [c.name for c in r.competitors]) for r in d.results] == [
+        ("55", ["Thomas Randle"]), ("6", ["Cameron Waters"]), ("5", ["Reuben Goodall"])]
