@@ -29,10 +29,16 @@ class _TableParser(HTMLParser):
         self._span = (1, 1)
         self._buf: list[str] = []
         self._skip = 0      # inside <sup class="reference"> or <style>
+        self._outer: list[tuple[Cell, tuple[int, int], list[str]]] = []   # cells holding a nested table
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if tag == "table":
+            # A table inside a cell (a team name beside its flag): set the cell aside, or
+            # the nested cells would overwrite it and the row would come out one cell short.
+            if self._stack:
+                self._outer.append((self._cell, self._span, self._buf))
+                self._cell = None
             self._stack.append([])
         elif not self._stack:
             return
@@ -63,6 +69,11 @@ class _TableParser(HTMLParser):
         if tag == "table":
             t = self._stack.pop()
             self.tables.append(t)
+            if self._stack and self._outer:
+                self._cell, self._span, self._buf = self._outer.pop()
+                if self._cell is not None:
+                    # the nested table's text belongs to the cell that holds it
+                    self._buf.append("\n".join(c.text for row in t for c, _, _ in row if c.text))
         elif tag in ("td", "th") and self._cell is not None:
             raw = "".join(self._buf)
             self._cell.lines = [re.sub(r"\s+", " ", x).strip() for x in raw.split("\n") if x.strip()]
@@ -156,5 +167,9 @@ def tables_with_context(html: str) -> list[tuple[list[str], list[list[Cell]]]]:
         if ts:
             # Standings matrices are often nested inside a one-row layout table
             # (next to the colour legend): keep the biggest table in the chunk.
-            out.append(([path[k] for k in sorted(path)], max(ts, key=len)))
+            # A standings table wins over a longer legend beside it ("Race key").
+            def weight(t):
+                head = t[0] if t else []
+                return (len(head) >= 4 and head[0].text.lower().startswith("pos"), len(t))
+            out.append(([path[k] for k in sorted(path)], max(ts, key=weight)))
     return out

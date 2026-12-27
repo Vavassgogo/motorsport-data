@@ -8,6 +8,7 @@ Layout written under --out:
     {series}/{season}/calendar.json              finished events and their sessions
     {series}/upcoming.json                       events still to run this season (where the source publishes them)
     {series}/{season}/drivers.json               season stats per driver (results, on-track passes)
+    {series}/{season}/standings.json             official championship points, where the source prints the tables
     {series}/{season}/{event_id}/{session}.json  results (+ laps) for one session
 
 Existing session files are never refetched (finished sessions don't change), so a
@@ -41,6 +42,28 @@ def _version(path: Path) -> int:
         return int(json.loads(path.read_text()).get("adapter_version", 1))
     except (ValueError, OSError):
         return 0
+
+
+def _source(path: Path) -> str | None:
+    """Which adapter wrote a session file (None for files from before this was recorded)."""
+    try:
+        return json.loads(path.read_text()).get("adapter")
+    except (ValueError, OSError):
+        return None
+
+
+def source_adapter(ad, season: int):
+    """The adapter that actually answers for a season: a series with a fallback source
+    is served by either, each with its own version number."""
+    return getattr(ad, "_used", {}).get(season, ad)
+
+
+def is_current(path: Path, used) -> bool:
+    """A saved session needs no refetch: written by this adapter, at this version or later.
+    Files from before the adapter was recorded go by their version number alone."""
+    if not path.exists() or _version(path) < used.version:
+        return False
+    return _source(path) in (None, type(used).__name__)
 
 
 LAP_RETRY_DAYS = 120
@@ -101,6 +124,26 @@ def _missing_laps(path: Path, ad, ref, ev) -> bool:
     return not _has_laps(path)
 
 
+def save_standings(out: Path, sid: str, ad, season: int, refresh: bool = False) -> bool:
+    """Official championship points, where a source prints the tables. Seasons before
+    last year's are final: once saved they are left alone."""
+    path = out / sid / str(season) / "standings.json"
+    if season < dt.date.today().year - 1 and path.exists() and not refresh:
+        return False
+    try:
+        table = ad.standings(season)
+    except Exception as e:  # noqa: BLE001 - the apps fall back to points they work out
+        print(f"[{sid} {season}] standings failed: {e}", file=sys.stderr)
+        return False
+    if not table:
+        return False
+    # Results read from the same article as the table can never be ahead of it.
+    used = source_adapter(ad, season)
+    same = "Wikipedia" in type(getattr(used, "base", used)).__name__
+    _write(path, {"series": sid, "season": season, "same_source_as_results": same, **table})
+    return True
+
+
 def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool,
           budget_min: float | None = None) -> int:
     adapters = all_adapters()
@@ -126,6 +169,8 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
             except Exception as e:  # noqa: BLE001 - one bad source must not stop the rest
                 print(f"[{sid} {season}] calendar failed: {e}", file=sys.stderr)
                 failures += 1
+                if (out / sid / str(season) / "calendar.json").exists():
+                    save_standings(out, sid, ad, season, refresh)     # comes from another source
                 continue
             if not events:
                 continue
@@ -135,13 +180,15 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                 print(f"[{sid} {season}] primary source unavailable; keeping the published timed season")
                 done_seasons.add(season)
                 laps_seasons.add(season)
+                save_standings(out, sid, ad, season, refresh)
                 continue
             for ev in events:
                 for ref in ev.sessions:
                     public_id = ref.id.split("|")[0]
                     path = out / sid / str(season) / ev.id / f"{public_id}.json"
                     retry_laps = _missing_laps(path, ad, ref, ev)
-                    if path.exists() and not refresh and _version(path) >= ad.version and not retry_laps:
+                    used = source_adapter(ad, season)
+                    if not refresh and is_current(path, used) and not retry_laps:
                         continue
                     if deadline and time.monotonic() > deadline:
                         print(f"time budget reached; stopping before {sid} {season} {ev.id}")
@@ -163,8 +210,8 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                         # never replace timed data with a results-only fallback.
                         print(f"[{sid} {season}] {ev.id}/{public_id}: kept the saved copy with lap timing")
                         continue
-                    data.adapter_version = ad.version
-                    _write(path, to_json(data))
+                    data.adapter_version = used.version
+                    _write(path, {**to_json(data), "adapter": type(used).__name__})
                     print(f"[{sid} {season}] {ev.id}/{public_id}: {len(data.results)} results, {len(data.laps)} laps")
             cal = []
             any_laps = False
@@ -185,6 +232,7 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                         s["approx"] = True
                 cal.append(j)
             _write(out / sid / str(season) / "calendar.json", {"series": sid, "season": season, "events": cal})
+            save_standings(out, sid, ad, season, refresh)
             try:
                 _write(out / sid / str(season) / "drivers.json", season_stats(out / sid / str(season)))
             except Exception as e:  # noqa: BLE001 - stats are extra; never block the data
@@ -193,8 +241,16 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
             if any_laps:
                 laps_seasons.add(season)
         try:
-            nxt = ad.upcoming(this_year)
-            _write(out / sid / "upcoming.json", {"series": sid, "season": this_year, "events": nxt,
+            nxt, up_season = ad.upcoming(this_year), this_year
+            if not nxt and getattr(ad, "publishes_schedule", False):
+                # Season over: show next season's opener as soon as its schedule is out.
+                try:
+                    later = ad.upcoming(this_year + 1)
+                except Exception:  # noqa: BLE001 - not published yet
+                    later = []
+                if later:
+                    nxt, up_season = later, this_year + 1
+            _write(out / sid / "upcoming.json", {"series": sid, "season": up_season, "events": nxt,
                                                 "schedule": bool(getattr(ad, "publishes_schedule", False))})
         except Exception as e:  # noqa: BLE001 - a schedule is a nice-to-have
             print(f"[{sid}] upcoming failed: {e}", file=sys.stderr)

@@ -389,7 +389,9 @@ class FiaTimingAdapter(Adapter):
         self.info = base.info
         self.info.capabilities.laps = True
         self.info.capabilities.sectors = True
-        self.version = base.version + 5   # +5: approximate replays; +4: formel3guide, two-feature weekends
+        # 8: approximate replays; 7: formel3guide, two-feature weekends. Its own number, so a
+        # change to how the season article is read doesn't refetch every timing sheet.
+        self.version = 8
         self._weekends: dict[int, list[dict]] = {}
         self._docs: dict[int, list[dict]] = {}
         self._f3guide: dict[tuple[int, str], list[str]] = {}
@@ -400,6 +402,9 @@ class FiaTimingAdapter(Adapter):
 
     def upcoming(self, season: int) -> list[dict]:
         return self.base.upcoming(season)
+
+    def standings(self, season: int) -> dict | None:
+        return self.base.standings(season)
 
     def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
         data = self.base.session(season, event, ref)

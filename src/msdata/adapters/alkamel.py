@@ -314,3 +314,14 @@ class FallbackAdapter(Adapter):
         if season not in self._used:
             self.calendar(season)
         return self._used[season].session(season, event, ref)
+
+    def standings(self, season: int) -> dict | None:
+        for ad in (self.primary, self.fallback):
+            try:
+                table = ad.standings(season)
+            except Exception as e:  # noqa: BLE001 - the other source may still have them
+                print(f"[{self.info.id} {season}] standings from {type(ad).__name__} failed: {e}")
+                continue
+            if table:
+                return table
+        return None

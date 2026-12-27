@@ -28,6 +28,11 @@ class Adapter(ABC):
         """
         return []
 
+    def standings(self, season: int) -> dict | None:
+        """The championship tables as the series publishes them (official points), where
+        a source has them: {"source_url", "classes": [{"class", "drivers": [...], "teams": [...]}]}."""
+        return None
+
     @abstractmethod
     def session(self, season: int, event: Event, ref: SessionRef) -> SessionData:
         """Full results (and laps, where the source has them) for one session."""

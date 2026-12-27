@@ -195,3 +195,204 @@ def test_two_feature_race_documents_are_indexed():
     m = _DOC.search("/sites/default/files/2026_15_aze_f2_r3_timing_featurerace2sectoranalysis_v01.pdf")
     assert m and m.group(5) == "3" and m.group(6) == "feature" and m.group(7) == "sectoranalysis"
     assert _DOC.search("2026_15_aze_f2_r1_timing_sprintracehistorychart_v01.pdf")
+
+
+# --- Wikipedia: tables that differ from the plain single-seater layout --------------
+from msdata.adapters import wikipedia as wiki   # noqa: E402
+from msdata.wikitable import tables_with_context   # noqa: E402
+
+
+def _tbl(rows):
+    """rows of cells; a cell is text, or (text, attrs) with attrs like 'rowspan="2"'; '!' prefix = header."""
+    out = ["<table>"]
+    for row in rows:
+        out.append("<tr>")
+        for c in row:
+            text, attrs = c if isinstance(c, tuple) else (c, "")
+            tag = "th" if text.startswith("!") else "td"
+            out.append(f"<{tag} {attrs}>{text.lstrip('!')}</{tag}>")
+        out.append("</tr>")
+    return "".join(out) + "</table>"
+
+
+def _h(level, text):
+    return f'<h{level} id="{text.replace(" ", "_")}">{text}</h{level}>'
+
+
+def _series(sid):
+    return wiki.WikipediaAdapter(next(s for s in wiki.SERIES if s.id == sid))
+
+
+def _session(ad, season, html, rnd, sid="race"):
+    events, sessions = ad._parse(season, html)
+    ad._cache[season] = (events, {"title": "t", "sessions": sessions})
+    ev = next(e for e in events if e.round == rnd)
+    return ad.session(season, ev, next(s for s in ev.sessions if s.id == sid))
+
+
+SUPERCARS = (
+    _h(2, "Teams and drivers") + _tbl([
+        [("!Championship entries", 'colspan="4"')],
+        ["!Team", "!No.", "!Driver name", "!Rounds"],
+        ["Triple Eight", "88", "Broc Feeney", "All"],
+        ["Grove Racing", "19", "Matt Payne", "All"]])
+    + _h(2, "Calendar") + _tbl([
+        ["!Round", "!Circuit", "!Dates"],
+        ["1", "Sydney Motorsport Park", "20–22 February"],
+        ["2", "Mount Panorama", "8–11 October"]])
+    + _h(2, "Results and standings") + _h(3, "Drivers championship") + _tbl([
+        [("!Pos", 'rowspan="2"'), ("!Driver", 'rowspan="2"'), ("!No.", 'rowspan="2"'), ("!Sprint Cup", 'colspan="2"'),
+         ("!", 'rowspan="2"'), "!Enduro Cup", ("!Pen.", 'rowspan="2"'), ("!Points", 'rowspan="2"')],
+        [("!SMP", 'colspan="2"'), "!BAT"],
+        ["!1", "Broc Feeney", "88", "1", "6", "!", "2", "0", "!5388"],
+        ["!2", "Matt Payne", "19", "4", "3", "!", "1", "25", "!5345"]])
+    + _h(3, "Teams championship") + _tbl([
+        ["!Pos.", "!Team", "!No.", "!SMP", "!Points"],
+        [("!1", 'rowspan="2"'), ("Triple Eight", 'rowspan="2"'), "88", "1", ("!9000", 'rowspan="2"')],
+        ["87", "5"],
+        ["!2", "Grove Racing", "19", "4", "!7000"]]))
+
+
+def test_wikipedia_penalty_and_divider_columns_are_not_races():
+    ad = _series("supercars")
+    events, sessions = ad._parse(2026, SUPERCARS)
+    # two meetings: the empty divider and the penalty column add none
+    assert [(e.round, e.date, len(e.sessions)) for e in events] == [(1, "2026-02-22", 2), (2, "2026-10-11", 1)]
+    d = _session(ad, 2026, SUPERCARS, 2)
+    assert [(r.position, r.number, r.team) for r in d.results] == [(1, "19", "Grove Racing"), (2, "88", "Triple Eight")]
+
+
+def test_wikipedia_official_points_and_teams():
+    ad = _series("supercars")
+    events, sessions = ad._parse(2026, SUPERCARS)
+    ad._cache[2026] = (events, {"title": "2026 Supercars Championship", "sessions": sessions})
+    table = ad.standings(2026)
+    drivers = table["classes"][0]["drivers"]
+    assert [(r["position"], r["drivers"][0]["id"], r["number"], r["team"], r["points"]) for r in drivers] == [
+        (1, "broc-feeney", "88", "Triple Eight", 5388.0), (2, "matt-payne", "19", "Grove Racing", 5345.0)]
+    assert table["classes"][0]["teams"] == [{"position": 1, "team": "Triple Eight", "points": 9000.0},
+                                            {"position": 2, "team": "Grove Racing", "points": 7000.0}]
+    assert table["source_url"].endswith("/2026_Supercars_Championship")
+
+
+WEC = (
+    _h(2, "Calendar") + _tbl([["!Rnd", "!Circuit", "!Date"], ["1", "Imola", "19 April"]])
+    + _h(2, "Entries") + _h(3, "Hypercar") + _tbl([
+        ["!Entrant", "!No.", "!Drivers", "!Rounds"],
+        [("Toyota Racing", 'rowspan="2"'), ("8", 'rowspan="2"'), "Sébastien Buemi", "All"], ["Brendon Hartley", "All"]])
+    + _h(3, "LMGT3") + _tbl([
+        ["!Entrant", "!No.", "!Drivers", "!Rounds"],
+        ["TF Sport", "33", "Jonny Edgar", "All"], ["Garage 59", "10", "Ben Barker", "All"]])
+    + _h(2, "Results and standings") + _h(3, "Hypercar World Endurance Drivers' Championship") + _tbl([
+        ["!Pos.", "!Driver", "!Team", "!IMO", "!Points"],
+        ["!1", "Sébastien Buemi", "Toyota Racing", "1", "!25"],
+        ["!1", "Brendon Hartley", "Toyota Racing", "1", "!25"]])
+    + _h(3, "FIA Endurance Trophy for LMGT3 Drivers") + _tbl([
+        ["!Pos.", "!Driver", "!Team", "!IMO", "!Points"],
+        ["!1", "Jonny Edgar", "TF Sport", "1", "!25"],
+        ["!2", "Benjamin Barker", "Garage 59", "2", "!18"]]))
+
+
+def test_wikipedia_one_row_per_car_with_numbers_from_every_class_list():
+    d = _session(_series("wec"), 2026, WEC, 1)
+    rows = [(r.car_class, r.number, r.position, [c.name for c in r.competitors], r.team) for r in d.results]
+    assert rows == [("Hypercar", "8", 1, ["Sébastien Buemi", "Brendon Hartley"], "Toyota Racing"),
+                    ("LMGT3", "33", 1, ["Jonny Edgar"], "TF Sport"),
+                    ("LMGT3", "10", 2, ["Benjamin Barker"], "Garage 59")]   # listed as "Ben Barker"
+
+
+GTWC = (
+    _h(2, "Calendar") + _tbl([["!Round", "!Circuit", "!Date", "!Series"],
+                              ["1", "Paul Ricard", "10–12 April", "Endurance"],
+                              ["2", "Brands Hatch", "2–3 May", "Sprint"],
+                              ["3", "Spa", "25–28 June", "Endurance"]])
+    + _h(2, "Entries") + _h(3, "Sprint Cup") + _tbl([
+        ["!Team", "!No.", "!Drivers", "!Rounds"], ["Winward Racing", "48", "Lucas Auer", "All"],
+        ["Winward Racing", "48", "Maro Engel", "All"]])
+    + _h(3, "Endurance Cup") + _tbl([
+        ["!Team", "!No.", "!Drivers", "!Rounds"], ["Mercedes-AMG Team Mann-Filter", "4", "Lucas Auer", "All"],
+        ["Mercedes-AMG Team Mann-Filter", "4", "Maro Engel", "All"],
+        ["Mercedes-AMG Team Mann-Filter", "4", "Luca Stolz", "All"]])
+    + _h(2, "Results and standings") + _h(3, "Overall") + _tbl([
+        [("!Pos.", 'rowspan="2"'), ("!Drivers", 'rowspan="2"'), ("!Team", 'rowspan="2"'), "!LEC",
+         ("!BRH", 'colspan="2"'), ("!SPA", 'colspan="3"'), ("!Points", 'rowspan="2"')],
+        ["!", "!S1", "!S2", "!6hrs", "!12hrs", "!24hrs"],
+        [("!1", 'rowspan="2"'), ("Lucas Auer<br>Maro Engel", 'rowspan="2"'), "Mercedes-AMG Team Mann-Filter",
+         "2", "", "", "3", "4", "1", ("!131.5", 'rowspan="2"')],
+        ["Winward Racing", "", "6", "3", "", "", ""],
+        ["!4", "Luca Stolz", "Mercedes-AMG Team Mann-Filter", "2", "", "", "3", "4", "1", "!77"]]))
+
+
+def test_wikipedia_crew_with_a_row_per_team_and_scoring_at_hour_marks():
+    ad = _series("gtwc-europe")
+    events, _ = ad._parse(2026, GTWC)
+    # Spa is one race: its 6 h and 12 h columns are standings, not finishes
+    assert [(e.round, [s.id for s in e.sessions]) for e in events] == [(1, ["race"]), (2, ["race1", "race2"]), (3, ["race"])]
+    sprint = _session(ad, 2026, GTWC, 2, "race2")
+    assert [(r.position, r.number, r.team, [c.name for c in r.competitors]) for r in sprint.results] == [
+        (3, "48", "Winward Racing", ["Lucas Auer", "Maro Engel"])]
+    spa = _session(ad, 2026, GTWC, 3)
+    # the endurance car, with the third driver's own row folded into it
+    assert [(r.position, r.number, r.team, [c.name for c in r.competitors]) for r in spa.results] == [
+        (1, "4", "Mercedes-AMG Team Mann-Filter", ["Lucas Auer", "Maro Engel", "Luca Stolz"])]
+
+
+def test_wikipedia_calendar_with_a_row_per_race_and_a_summer_finale():
+    html = (_h(2, "Calendar") + _tbl([["!Round", "!Circuit", "!Date"],
+                                      ["1", "São Paulo", "6 December"], ["2", "Jeddah", "13 February"],
+                                      ["3", "Jeddah", "14 February"], ["4", "London", "16 August"]])
+            + _h(2, "Results and standings") + _h(3, "Drivers' Championship") + _tbl([
+                [("!Pos.", 'rowspan="2"'), ("!Driver", 'rowspan="2"'), "!SAO", ("!JED", 'colspan="2"'), "!LDN",
+                 ("!Points", 'rowspan="2"')],
+                ["!", "!R1", "!R2", "!"],
+                ["!1", "Pascal Wehrlein", "1", "2", "1", "3", "!169"],
+                ["!2", "Jake Dennis", "2", "1", "2", "1", "!164"]]))
+    events, _ = _series("formula-e")._parse(2026, html)
+    assert [(e.round, e.date, e.circuit.name) for e in events] == [
+        (1, "2025-12-06", "São Paulo"), (2, "2026-02-14", "Jeddah"), (3, "2026-08-16", "London")]
+
+
+def test_wikipedia_pick_entry_follows_the_rounds_column():
+    entries = {"Sam Bird": [{"team": "McLaren", "number": "8", "rounds": {1, 2, 3}, "scope": "entries"},
+                            {"team": "Envision", "number": "4", "rounds": {6}, "scope": "entries"}]}
+    assert wiki.pick_entry(entries, ["Sam Bird"], 6)["number"] == "4"
+    assert wiki.pick_entry(entries, ["Sam Bird"], 2)["number"] == "8"
+    assert wiki.pick_entry(entries, ["Sam Bird"], 9)["number"] == "8"       # no list covers it: the first
+    assert wiki.pick_entry(entries, ["Nobody"], 1) == {"team": None, "number": None}
+    assert wiki._rounds("1–3, 7") == {1, 2, 3, 7} and wiki._rounds("All") is None
+
+
+def test_wikitable_cell_holding_a_table_keeps_its_place_in_the_row():
+    html = _h(2, "Teams and drivers") + (
+        "<table><tr><th>Team</th><th>No.</th><th>Driver</th></tr>"
+        "<tr><td><table><tr><td></td><td>Team Abt Sportsline</td></tr></table></td><td>3</td>"
+        "<td>Kelvin van der Linde</td></tr></table>")
+    (_, t), = tables_with_context(html)
+    assert [c.text for c in t[1]] == ["Team Abt Sportsline", "3", "Kelvin van der Linde"]
+
+
+def test_standings_table_beats_a_longer_legend_beside_it():
+    legend = _tbl([["!Race key", "!Race key"]] + [["Gold", "Winner"]] * 6)
+    matrix = _tbl([["!Pos.", "!Rider", "!FRA", "!Points"], ["!1", "Alessandro Zaccone", "1", "!25"]])
+    html = _h(2, "Riders standings") + f"<table><tr><td>{legend}</td><td>{matrix}</td></tr></table>"
+    (_, t), = tables_with_context(html)
+    assert t[0][1].text == "Rider"
+
+
+# --- build: which saved sessions are refetched ------------------------------------
+def test_saved_session_is_refetched_when_its_source_or_version_changes(tmp_path):
+    from msdata import build
+
+    class A:
+        version = 4
+
+    class B:
+        version = 2
+    p = tmp_path / "race.json"
+    assert not build.is_current(p, A())                       # nothing saved yet
+    p.write_text(json.dumps({"adapter_version": 3}))
+    assert not build.is_current(p, A())                       # written by an older version
+    assert build.is_current(p, B())                           # files from before the source was recorded
+    p.write_text(json.dumps({"adapter_version": 4, "adapter": "A"}))
+    assert build.is_current(p, A())
+    assert not build.is_current(p, B())                       # another source answers this season now

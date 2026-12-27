@@ -7,7 +7,7 @@ from .adapters.fia_timing import FiaTimingAdapter
 from .adapters.indycar import IndyCarAdapter
 from .adapters.motogp import MotoGPAdapter
 from .adapters.nascar import NascarAdapter
-from .adapters.wikipedia import SERIES as WIKI, WikipediaAdapter
+from .adapters.wikipedia import SERIES as WIKI, STANDINGS_ONLY, WikipediaAdapter
 
 
 def all_adapters() -> dict[str, Adapter]:
@@ -32,4 +32,9 @@ def all_adapters() -> dict[str, Adapter]:
         # F1 last: Jolpica's rate limit makes it by far the slowest to backfill.
         F1Adapter(),
     ]
-    return {a.info.id: a for a in adapters}
+    out = {a.info.id: a for a in adapters}
+    # Official championship tables for the series whose results come from their own feeds.
+    for cfg in STANDINGS_ONLY:
+        if cfg.id in out and type(out[cfg.id]).standings is Adapter.standings:
+            out[cfg.id].standings = WikipediaAdapter(cfg).standings
+    return out
