@@ -636,8 +636,8 @@ class WikipediaAdapter(Adapter):
     @staticmethod
     def _pair_codrivers(results: list[Result], races: dict) -> list[Result]:
         """Supercars' endurance rounds: the co-driver has a row of their own, under their
-        own number, with the car's finishing position. Two rows on one position, one of
-        them a driver with only a handful of races all season, are one car."""
+        own number, with the car's finishing position. Two rows on one position are one car
+        if it is a race of shared cars, or one driver has only a handful of races all season."""
         starts: dict[str, int] = {}
         for race in races.values():
             for row in race["rows"]:
@@ -648,11 +648,14 @@ class WikipediaAdapter(Adapter):
             if r.position is not None:
                 by_pos.setdefault(r.position, []).append(r)
         drop = set()
+        # Cars are shared in a race where many cars have two drivers; there, a regular of
+        # another team or half of the season can be the second driver too.
+        shared = sum(len(p) == 2 for p in by_pos.values()) + sum(len(r.competitors) > 1 for r in results) >= 5
         for pair in by_pos.values():
             if len(pair) != 2:
                 continue
             a, b = sorted(pair, key=lambda r: -starts.get(r.competitors[0].name, 0))
-            if starts.get(b.competitors[0].name, 0) <= 4 < starts.get(a.competitors[0].name, 0):
+            if shared or a.team == b.team or starts.get(b.competitors[0].name, 0) <= 4 < starts.get(a.competitors[0].name, 0):
                 a.competitors.extend(c for c in b.competitors if c.id not in {x.id for x in a.competitors})
                 drop.add(id(b))
         return [r for r in results if id(r) not in drop]

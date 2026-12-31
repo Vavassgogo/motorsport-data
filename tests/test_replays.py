@@ -267,3 +267,22 @@ def test_7_and_007_are_two_cars():
     rows = [match.Row(number="007", laps=9), match.Row(number="7", laps=10)]
     link = match.pair(results, rows)
     assert [link[id(r)].laps for r in results] == [10, 9]
+
+
+@pytest.mark.parametrize("text,seconds", [("48:20:764", 2900.764), ("39:09:2815", 2349.2815), ("+1:349", 1.349), ("30.01.599", 1801.599),
+                                          ("1:01:35.627", 3695.627), ("+1:07.087", 67.087), ("+0.439", 0.439)])
+def test_mistyped_clocks(text, seconds):
+    assert sources.clock(text) == pytest.approx(seconds)
+
+
+def test_a_race_time_that_cannot_be():
+    rows = [match.Row(number="1", pos=1, laps=12, time_s=84512.0), match.Row(number="2", pos=2, laps=12, time_s=84512.3),
+            match.Row(number="3", pos=3, laps=12, time_s=84512.0 + 921)]
+    lead = match.leader(rows)
+    assert lead is rows[0] and lead.time_s == pytest.approx(1408.533, abs=0.01)
+    assert rows[1].time_s - lead.time_s == pytest.approx(0.3) and rows[2].time_s is None
+
+
+def test_a_lapped_car_does_not_lead():
+    rows = [match.Row(number="7", pos=1, laps=10, time_s=1158.8), match.Row(number="5", pos=12, laps=10, time_s=1051.9)]
+    assert match.leader(rows) is rows[0] and rows[1].laps == 9 and rows[1].time_s is None

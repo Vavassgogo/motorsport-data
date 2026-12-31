@@ -16,7 +16,7 @@ from ..schema import Event, SessionData, SessionRef, SessionType
 from . import adac, archive, match, sources, suzuka
 
 # Bump to rebuild every session that has no real timing yet.
-VERSION = 1
+VERSION = 2
 
 _tables: dict[tuple[str, int], list[match.Table]] = {}
 _sheets: dict[tuple[str, int, str], list[adac.Sheet]] = {}

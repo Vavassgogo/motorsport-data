@@ -24,6 +24,8 @@ def clock(text: str) -> float | None:
     """Race times as printed: 1:15'39.871, 57’16.766, 6:01:33.199‡, +4.651, 1 h 02 min..."""
     t = (text or "").strip().replace("’", "'").replace("′", "'").replace("‘", "'").replace("″", "")
     t = re.sub(r"(?<=\d)h(?=\d)", ":", t)                  # 1h02'19.412
+    t = re.sub(r"(?<=\d):(\d{3,4})(?!\d)", r".\1", t)       # 48:20:764, +1:349: thousandths, mistyped
+    t = re.sub(r"(?<!\d)(\d{1,2})\.(\d\d)\.(\d{3})(?!\d)", r"\1:\2.\3", t)       # 30.01.599
     m = re.match(r"\+?\s*((?:\d+[:'])*\d+(?:\.\d+)?)", t)
     if not m or not re.search(r"[.:']", m.group(1)):
         return None

@@ -37,6 +37,8 @@ class Table:
 # Two races of one meeting agree on 50 to 80 % of the pairs of cars; a race and its own
 # amended classification on more than this.
 _ALIKE = 0.88
+# No race averages a lap this slow (seconds), red flags included.
+_SLOWEST = 900.0
 
 
 def _num(n: str) -> str:
@@ -144,10 +146,30 @@ def order_key(res: Result):
     return (not finished(res), res.position or 10_000)
 
 
+def leader(rows: list[Row]) -> Row | None:
+    """The winner's row, once the mistakes a printed table can hold are put right."""
+    timed = [r for r in rows if r.laps and r.time_s]
+    if not timed:
+        return None
+    top = max(r.laps for r in timed)
+    lead = next((r for r in timed if r.pos == 1 and r.laps == top), None) or min((r for r in timed if r.laps == top), key=lambda r: r.time_s)
+    if lead.time_s / lead.laps > _SLOWEST:               # "23:28:32" is 23 min 28.32 s
+        off = lead.time_s - lead.time_s / 60
+        for r in timed:
+            r.time_s = round(r.time_s - off, 4)
+        if lead.time_s / lead.laps > _SLOWEST:
+            return None
+    for r in timed:
+        # A lapped car printed with the winner's laps, or a gap that lost its point.
+        if r is not lead and r.laps == top and not -60 < r.time_s - lead.time_s < 3 * max(120.0, lead.time_s / top):
+            r.time_s, r.laps = None, top - 1 if r.time_s < lead.time_s else top
+    return lead
+
+
 def apply(data: SessionData, table: Table) -> bool:
     """Approximate laps from a classification; its figures go onto the results too."""
     link = pair(data.results, table.rows)
-    lead = max((r for r in table.rows if r.laps and r.time_s), key=lambda r: (r.laps, -r.time_s), default=None)
+    lead = leader(table.rows)
     if lead is None:
         return False
     entries, seen = [], set()
