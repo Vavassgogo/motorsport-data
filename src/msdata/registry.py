@@ -4,6 +4,7 @@ from .adapters.alkamel import SERIES as ALKAMEL, AlkamelAdapter, FallbackAdapter
 from .adapters.base import Adapter
 from .adapters.f1 import F1Adapter
 from .adapters.fia_timing import FiaTimingAdapter
+from .adapters.gtwc import GtwcAdapter
 from .adapters.indycar import IndyCarAdapter
 from .adapters.motogp import MotoGPAdapter
 from .adapters.nascar import NascarAdapter
@@ -21,6 +22,9 @@ def all_adapters() -> dict[str, Adapter]:
     for sid in ("f2", "f3"):
         if sid in wiki:
             wiki[sid] = FiaTimingAdapter(wiki[sid], sid)
+    # GT World Challenge Europe: every car's result from the series' own site.
+    if "gtwc-europe" in wiki:
+        wiki["gtwc-europe"] = GtwcAdapter(wiki["gtwc-europe"])
     # IndyCar: indycar.com results and section timing; Wikipedia if that feed fails.
     if "indycar" in wiki:
         wiki["indycar"] = FallbackAdapter(IndyCarAdapter(), wiki["indycar"])

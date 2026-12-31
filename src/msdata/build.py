@@ -25,7 +25,7 @@ import traceback
 from pathlib import Path
 
 from .registry import all_adapters
-from . import http
+from . import http, replays
 from .schema import SessionType, to_json
 from .stats import season_stats
 
@@ -86,6 +86,15 @@ def _is_approximate(path: Path) -> bool:
         return False
 
 
+def _approx_real(path: Path) -> list[str]:
+    """What is real in an approximate replay (files from before this was recorded: the
+    finishing order, the grid and the gaps)."""
+    try:
+        return json.loads(path.read_text()).get("approx_real") or ["order", "grid", "gaps"]
+    except (OSError, ValueError):
+        return ["order"]
+
+
 def fallback_only(ad, season: int) -> bool:
     """True when a FallbackAdapter answered this season from its fallback source.
     Adapters without a fallback never qualify."""
@@ -93,15 +102,16 @@ def fallback_only(ad, season: int) -> bool:
     return fallback is not None and getattr(ad, "_used", {}).get(season) is fallback
 
 
-def _seasons_with_laps(series_dir: Path) -> set[int]:
-    """Seasons whose calendar marks at least one session with laps (from earlier runs)."""
+def _seasons_with_laps(series_dir: Path, approximate: bool = False) -> set[int]:
+    """Seasons whose calendar marks at least one session with lap timing (from earlier
+    runs), or with an approximate replay."""
     out = set()
     for cal in series_dir.glob("*/calendar.json"):
         try:
             c = json.loads(cal.read_text())
         except (OSError, ValueError):
             continue
-        if any(s.get("laps") for e in c.get("events", []) for s in e.get("sessions", [])):
+        if any(s.get("approx" if approximate else "laps") for e in c.get("events", []) for s in e.get("sessions", [])):
             out.add(int(cal.parent.name))
     return out
 
@@ -122,6 +132,73 @@ def _missing_laps(path: Path, ad, ref, ev) -> bool:
     if age > LAP_RETRY_DAYS:
         return False
     return not _has_laps(path)
+
+
+# Series whose lap timing comes from another place than their results, some time later.
+REPLAY_TRIES = 5
+LATE_TIMING = {"wec", "elms", "alms", "super-formula", "gtwc-europe", "dtm"}
+
+
+def _needs_replay(path: Path, sid: str, ref, ev) -> bool:
+    """A saved race with no lap timing that `replays` has not been tried on yet, or that
+    may have real timing by now."""
+    if not path.exists() or ref.type not in (SessionType.RACE, SessionType.SPRINT):
+        return False
+    try:
+        d = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    if d.get("laps") and not d.get("approximate"):
+        return False
+    if d.get("replays", 0) < replays.VERSION and not (d.get("laps") and sid in ("f2", "f3")):
+        return True
+    # Only the finishing order was found. That can be a download that failed (Wikipedia
+    # limits its rate), so look again on the next few builds.
+    if d.get("approx_real") and "gaps" not in d["approx_real"] and d.get("replay_tries", 1) < REPLAY_TRIES:
+        return True
+    try:
+        age = (dt.date.today() - dt.date.fromisoformat(ev.date)).days
+    except (TypeError, ValueError):
+        return False
+    return sid in LATE_TIMING and age <= LAP_RETRY_DAYS
+
+
+def _tries(path: Path) -> int:
+    try:
+        return int(json.loads(path.read_text()).get("replay_tries", 0))
+    except (OSError, ValueError):
+        return 0
+
+
+def weaker(data, path: Path) -> bool:
+    """The saved approximate replay has more real detail than the new one."""
+    if not data.approximate or not _is_approximate(path):
+        return False
+    return len(set(_approx_real(path)) & {"grid", "gaps", "checkpoints"}) > \
+        len(set(data.approx_real or ["order", "grid", "gaps"]) & {"grid", "gaps", "checkpoints"})
+
+
+def _published_by_primary(series_dir: Path, season: int, events) -> bool:
+    """The published season has events under ids the fallback doesn't use: it came from
+    the primary source. (The fallback's own seasons keep growing round by round.)"""
+    try:
+        published = json.loads((series_dir / str(season) / "calendar.json").read_text())["events"]
+    except (OSError, ValueError, KeyError):
+        return False
+    return bool({e["id"] for e in published} - {ev.id for ev in events})
+
+
+def archive_is_fuller(sid: str, events, series_dir: Path, season: int) -> bool:
+    """The fallback's calendar holds races the published season lacks, and the lap archive
+    has every one of them: then it is the better source for the whole season."""
+    try:
+        published = json.loads((series_dir / str(season) / "calendar.json").read_text())["events"]
+    except (OSError, ValueError, KeyError):
+        return False
+    if sid not in replays.archive.SERIES or len(events) <= len(published):
+        return False
+    files = replays.archive.listing()
+    return all(replays.archive.candidates(files, sid, ev.date) for ev in events)
 
 
 def save_standings(out: Path, sid: str, ad, season: int, refresh: bool = False) -> bool:
@@ -176,7 +253,9 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                 continue
             # A results-only fallback must not replace a season already published with
             # lap timing (its calendar would hide the timed sessions).
-            if fallback_only(ad, season) and season in _seasons_with_laps(out / sid):
+            if fallback_only(ad, season) and season in _seasons_with_laps(out / sid) \
+                    and _published_by_primary(out / sid, season, events) \
+                    and not archive_is_fuller(sid, events, out / sid, season):
                 print(f"[{sid} {season}] primary source unavailable; keeping the published timed season")
                 done_seasons.add(season)
                 laps_seasons.add(season)
@@ -188,7 +267,8 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                     path = out / sid / str(season) / ev.id / f"{public_id}.json"
                     retry_laps = _missing_laps(path, ad, ref, ev)
                     used = source_adapter(ad, season)
-                    if not refresh and is_current(path, used) and not retry_laps:
+                    want_replay = _needs_replay(path, sid, ref, ev)
+                    if not refresh and is_current(path, used) and not retry_laps and not want_replay:
                         continue
                     if deadline and time.monotonic() > deadline:
                         print(f"time budget reached; stopping before {sid} {season} {ev.id}")
@@ -205,13 +285,18 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                         http.BYPASS_CACHE_READS = False
                     if not data.results:
                         continue
+                    replays.fill(ad, season, ev, ref, data, out)
+                    if weaker(data, path):
+                        print(f"[{sid} {season}] {ev.id}/{public_id}: kept the saved, more detailed replay")
+                        continue
                     if (not data.laps or data.approximate) and _has_laps(path):
                         # A source can disappear (Al Kamel moved ELMS to a private app):
                         # never replace timed data with a results-only fallback.
                         print(f"[{sid} {season}] {ev.id}/{public_id}: kept the saved copy with lap timing")
                         continue
                     data.adapter_version = used.version
-                    _write(path, {**to_json(data), "adapter": type(used).__name__})
+                    _write(path, {**to_json(data), "adapter": type(used).__name__, "replays": replays.VERSION,
+                                  "replay_tries": _tries(path) + 1})
                     print(f"[{sid} {season}] {ev.id}/{public_id}: {len(data.results)} results, {len(data.laps)} laps")
             cal = []
             any_laps = False
@@ -230,6 +315,7 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
                     # hiding the session, apps that do can list it with a label.
                     if _is_approximate(spath):
                         s["approx"] = True
+                        s["approx_real"] = _approx_real(spath)
                 cal.append(j)
             _write(out / sid / str(season) / "calendar.json", {"series": sid, "season": season, "events": cal})
             save_standings(out, sid, ad, season, refresh)
@@ -255,10 +341,11 @@ def build(out: Path, series: list[str], seasons: list[int] | None, refresh: bool
         except Exception as e:  # noqa: BLE001 - a schedule is a nice-to-have
             print(f"[{sid}] upcoming failed: {e}", file=sys.stderr)
         info = to_json(ad.info)
-        # What the published data holds, not what the source promises: a series is
-        # replayable when at least one of its sessions carries lap timing.
+        # What the published data holds, not what the source promises. `timed_seasons` have
+        # lap timing; `laps_seasons` have anything to replay, approximations included.
         info["capabilities"]["laps"] = bool(laps_seasons) or _series_has_laps(out / sid)
-        info["laps_seasons"] = sorted(laps_seasons | _seasons_with_laps(out / sid))
+        info["timed_seasons"] = sorted(laps_seasons | _seasons_with_laps(out / sid))
+        info["laps_seasons"] = sorted(set(info["timed_seasons"]) | _seasons_with_laps(out / sid, approximate=True))
         index["series"][sid] = {**info, "seasons": sorted(done_seasons)}
 
     index["generated_utc"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")

@@ -353,7 +353,10 @@ class WikipediaAdapter(Adapter):
             sub = t[1] if nh >= 2 else None
             # Some articles group rounds under a first header row ("Sprint Cup",
             # "Endurance Cup"): then the rounds are in the last header row.
-            if nh >= 2 and any(t[nh - 1][c] is t[nh - 1][c + 1] for c in range(2, len(t[nh - 1]) - 1)) \
+            # (A round spanning both rows says nothing: GT World Challenge's "BRH" sits beside
+            # Spa's 6, 12 and 24 h columns.)
+            if nh >= 2 and any(t[nh - 1][c] is t[nh - 1][c + 1] and t[nh - 1][c] is not t[0][c]
+                               for c in range(2, len(t[nh - 1]) - 1)) \
                     and not all(re.fullmatch(r"(R|Race\s*)?\d+|[SF]R", t[nh - 1][c].text.strip(), re.I) or not t[nh - 1][c].text.strip()
                                 for c in range(2, len(t[nh - 1]))):
                 top, sub = t[nh - 1], None
@@ -376,8 +379,12 @@ class WikipediaAdapter(Adapter):
                     continue
                 if (low in _DETAIL_COLS and not label.isupper()) or label.rstrip(".") in _NOT_A_RACE:
                     continue
-                if not label and not any(r[c].text.strip() for r in t[nh:] if c < len(r)):
-                    continue                # an empty divider between groups of rounds
+                if not label:
+                    # An empty divider between groups of rounds. (A note or a second header
+                    # can span it, so a stray text in the column is no result.)
+                    drivers = [r for r in t[nh:] if c < len(r) and r[0].text.strip().isdigit()]
+                    if sum(1 for r in drivers if r[c].text.strip()) <= 0.05 * len(drivers):
+                        continue
                 rid = id(top[c])
                 if rid not in seen_round_cells:
                     seen_round_cells.append(rid)

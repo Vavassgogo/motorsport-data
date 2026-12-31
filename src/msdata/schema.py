@@ -104,6 +104,9 @@ class Result:
     gap_laps: int | None = None
     points: float | None = None
     status_detail: str | None = None  # source wording, e.g. "Engine", "Accident"
+    # Ran in the race but not in the championship (Le Mans' LMP2 field in the WEC): shown
+    # in the replay, left out of standings and predictions.
+    guest: bool | None = None
 
 
 @dataclass
@@ -134,6 +137,9 @@ class SessionData:
     adapter_version: int = 1
     # True when `laps` were synthesized from the classification (msdata.approx), not timed.
     approximate: bool | None = None
+    # For approximate sessions, what is real: "order" (always), and any of "grid", "gaps",
+    # "checkpoints". Missing in files written before this was recorded (grid and gaps).
+    approx_real: list[str] | None = None
 
 
 def to_json(obj: Any) -> Any:

@@ -19,7 +19,10 @@ USER_AGENT = "motorsport-data/0.1 (+https://github.com/Vavassgogo/motorsport-dat
 
 # Minimum seconds between requests to the same host.
 # Jolpica: burst 4 req/s, sustained ~500 req/h for anonymous clients.
-_HOST_INTERVAL = {"api.jolpi.ca": 7.5, "en.wikipedia.org": 2.0, "www.fia.com": 2.0, "api.fia.com": 2.0, "formel3guide.com": 1.0}
+_HOST_INTERVAL = {"api.jolpi.ca": 7.5, "en.wikipedia.org": 2.0, "www.fia.com": 2.0, "api.fia.com": 2.0, "formel3guide.com": 1.0,
+                  "www.touringcars.net": 1.0, "superformula.net": 1.0, "www.f1academy.com": 1.0,
+                  "www.gt-world-challenge-europe.com": 0.7, "www.suzukacircuit.jp": 1.0,
+                  "media.adac-motorsport.de": 1.0, "www.speedsport-magazine.com": 1.0}
 _DEFAULT_INTERVAL = 0.2
 _last_hit: dict[str, float] = {}
 
@@ -58,8 +61,9 @@ def is_stable(url: str, this_year: int | None = None) -> bool:
     return bool(years) and max(years) < this_year
 
 
-def fetch(url: str, *, cache: bool = True, retries: int = 4, timeout: int = 60) -> bytes:
-    """GET a URL and return the body. `cache=False` for data that can still change."""
+def fetch(url: str, *, cache: bool = True, retries: int = 4, timeout: int = 60, body_of_404: bool = False) -> bytes:
+    """GET a URL and return the body. `cache=False` for data that can still change.
+    `body_of_404`: for sites that answer a full page with status 404 (touringcars.net)."""
     path = _cache_path(url)
     if cache and path.exists() and not BYPASS_CACHE_READS:
         if is_stable(url) or time.time() - path.stat().st_mtime < LISTING_MAX_AGE_S:
@@ -79,6 +83,9 @@ def fetch(url: str, *, cache: bool = True, retries: int = 4, timeout: int = 60) 
                 body = resp.read()
             break
         except urllib.error.HTTPError as e:
+            if e.code == 404 and body_of_404:
+                body = e.read()
+                break
             if e.code == 404:
                 raise FetchError(f"404 {url}") from e
             if attempt == retries or e.code not in (429, 500, 502, 503, 504):

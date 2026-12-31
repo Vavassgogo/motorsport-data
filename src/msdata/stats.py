@@ -113,6 +113,8 @@ def season_stats(season_dir: Path) -> dict:
         pmap = passes(laps, data.get("sector_count"), classes) if laps else {}
         l1 = lap1_positions(laps) if laps else {}
         for res in data["results"]:
+            if res.get("guest"):
+                continue                # ran in the race, not in the championship
             num = str(res["number"])
             for comp in res["competitors"]:
                 d = drivers.setdefault(comp["id"], {
