@@ -43,6 +43,20 @@ def _num(n: str) -> str:
     return str(n).strip().lstrip("0") or "0"
 
 
+def same_cars(ours: list[str], theirs: list[str]) -> dict[str, str]:
+    """Our car numbers -> the other source's. One may print "07" for the other's "7", but
+    7 and 007 can also be two cars (WEC): the same writing goes first."""
+    out = {n: n for n in ours if n in theirs}
+    left: dict[str, list[str]] = {}
+    for n in dict.fromkeys(theirs):
+        if n not in out.values():
+            left.setdefault(_num(n), []).append(n)
+    for n in ours:
+        if n not in out and len(left.get(_num(n), [])) == 1:
+            out[n] = left.pop(_num(n))[0]
+    return out
+
+
 def _person(s: str) -> tuple[str, str]:
     p = [x for x in s.split("-") if x and x not in ("jr", "sr")]
     return (p[-1], p[0][:1]) if p else ("", "")
@@ -53,10 +67,11 @@ def pair(results: list[Result], rows: list[Row]) -> dict[int, Row]:
     by_driver = {r.driver: r for r in rows if r.driver}
     by_person: dict[tuple, list[Row]] = {}
     by_number: dict[str, list[Row]] = {}
+    cars = same_cars([r.number for r in results], [r.number for r in rows])
     for r in rows:
         if r.driver:
             by_person.setdefault(_person(r.driver), []).append(r)
-        by_number.setdefault(_num(r.number), []).append(r)
+        by_number.setdefault(r.number, []).append(r)
     out: dict[int, Row] = {}
     used: set[int] = set()
     for res in results:
@@ -67,8 +82,8 @@ def pair(results: list[Result], rows: list[Row]) -> dict[int, Row]:
                 hit = by_person[_person(c.id)][0]
             if hit is not None:
                 break
-        if hit is None and len(by_number.get(_num(res.number), [])) == 1:
-            hit = by_number[_num(res.number)][0]
+        if hit is None and len(by_number.get(cars.get(res.number), [])) == 1:
+            hit = by_number[cars[res.number]][0]
         if hit is not None and id(hit) not in used:
             used.add(id(hit))
             out[id(res)] = hit

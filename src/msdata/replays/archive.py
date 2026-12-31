@@ -16,6 +16,7 @@ from collections import Counter
 from ..http import FetchError, fetch
 from ..schema import Competitor, Lap, Result, SessionData, Status
 from ..util import parse_clock, slug
+from .match import same_cars
 
 REPO = "https://github.com/tobi/imsa_data"
 RAW = "https://raw.githubusercontent.com/tobi/imsa_data/HEAD/"
@@ -91,12 +92,10 @@ def fill(data: SessionData, date: str) -> bool:
     raw = _rows(path)
     laps = read_laps(raw)
     have = {lp.number for lp in laps}
-    # the same car can be "7" in one source and "07" in the other
-    ours = {r.number: next((n for n in have if n == r.number or n.lstrip("0") == r.number.lstrip("0")), None)
-            for r in data.results}
-    if len([n for n in ours.values() if n]) < 0.6 * len(data.results) or not laps:
+    ours = same_cars([r.number for r in data.results], sorted(have))
+    if len(ours) < 0.6 * len(data.results) or not laps:
         return False
-    rename = {theirs: mine for mine, theirs in ours.items() if theirs}
+    rename = {theirs: mine for mine, theirs in ours.items()}
     for lp in laps:
         lp.number = rename.get(lp.number, lp.number)
     sheet = _classification(listing(), path, laps, rename)

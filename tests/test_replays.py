@@ -259,3 +259,11 @@ def test_speedsport_grid():
     page = "<table><th>Finishers</th>" + "".join(car.format(n) for n in (7, 3, 5)) + "</table>" \
         "<table><th>Starting grid</th>" + "".join(car.format(n) for n in (3, 5, 7)) + "</table>"
     assert [(r.number, r.driver, r.grid) for r in sources.speedsport_rows(page)] == [("7", "d-7", 3), ("3", "d-3", 1), ("5", "d-5", 2)]
+
+
+def test_7_and_007_are_two_cars():
+    assert match.same_cars(["7", "007", "12", "3"], ["007", "7", "012", "03"]) == {"7": "7", "007": "007", "12": "012", "3": "03"}
+    results = [res(1, "7", "A B"), res(2, "007", "C D")]
+    rows = [match.Row(number="007", laps=9), match.Row(number="7", laps=10)]
+    link = match.pair(results, rows)
+    assert [link[id(r)].laps for r in results] == [10, 9]
